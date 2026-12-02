@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grid Wars</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  :root { --bg:#13261c; --tile:#5f9a7c; --tile-range:#2d5a42; --panel:#1d3528; --text:#eef5f0; --accent:#f5c542; --red:#e5484d; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,sans-serif; background:var(--bg); color:var(--text); }
+  button { font:inherit; border:0; border-radius:8px; padding:8px 12px; background:#3b6e53; color:var(--text); cursor:pointer; }
+  button:hover:not(:disabled) { background:#4b8667; }
+  button:disabled { opacity:.4; cursor:default; }
+  button.danger { background:#8a2e31; } button.gold { background:#8a6d1e; }
+  input { font:inherit; padding:8px; border-radius:8px; border:1px solid #456; background:#0e1c15; color:var(--text); width:100%; }
+  .hidden { display:none !important; }
+  #auth { max-width:360px; margin:10vh auto; background:var(--panel); padding:24px; border-radius:14px; display:grid; gap:10px; }
+  #auth h1 { margin:0 0 6px; text-align:center; }
+  #app { display:grid; grid-template-columns:minmax(0,1fr) 320px; gap:16px; padding:16px; max-width:1200px; margin:auto; }
+  @media (max-width:860px){ #app { grid-template-columns:1fr; } }
+  #board { display:grid; gap:4px; aspect-ratio:1; width:100%; max-width:min(100%, 80vh); margin:auto; }
+  .tile { min-width:0; min-height:0; overflow:hidden; background:var(--tile); border-radius:4px; position:relative; display:flex; align-items:center; justify-content:center; cursor:pointer; font-size:clamp(12px,3.2vw,30px); }
+  .tile.range { background:var(--tile-range); }
+  .tile.sel { outline:3px solid var(--accent); z-index:2; }
+  .tile img { width:85%; height:85%; object-fit:cover; border-radius:4px; }
+  .tile.me { box-shadow:0 0 0 3px #fff inset; }
+  .tile .hp { position:absolute; bottom:-2px; left:0; right:0; text-align:center; font-size:clamp(6px,1.2vw,11px); line-height:1; }
+  .tile.ghost { opacity:.35; font-size:clamp(10px,2vw,20px); }
+  .panel { background:var(--panel); border-radius:12px; padding:14px; margin-bottom:12px; }
+  .panel h3 { margin:0 0 8px; font-size:15px; }
+  .stats { display:flex; gap:14px; font-size:20px; flex-wrap:wrap; }
+  .dpad { display:grid; grid-template-columns:repeat(3,48px); gap:4px; justify-content:center; }
+  #feed { max-height:260px; overflow:auto; font-size:13px; display:grid; gap:4px; }
+  #feed .priv { color:#9fd3b6; }
+  #feed time { color:#8aa; margin-right:6px; }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#000c; padding:10px 16px; border-radius:10px; }
+  .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  .iconprev { font-size:40px; width:56px; height:56px; display:flex; align-items:center; justify-content:center; }
+  .iconprev img { width:56px; height:56px; border-radius:6px; object-fit:cover; }
+  table { width:100%; font-size:12px; border-collapse:collapse; } td,th { padding:2px 4px; text-align:left; }
+  td input { padding:2px; width:42px; }
+  small { color:#9bb; }
+</style>
+</head>
+<body>
+
+<!-- ===================== LOGIN / REGISTER ===================== -->
+<div id="auth">
+  <h1>⚔️ Grid Wars</h1>
+  <input id="u" placeholder="Username (your name)" autocomplete="username">
+  <input id="pw" type="password" placeholder="Password (6+ characters)" autocomplete="current-password">
+  <button id="loginBtn">Log in</button>
+  <details>
+    <summary>New player? Register</summary>
+    <div style="display:grid;gap:8px;margin-top:8px">
+      <small>Pick an icon: type an emoji, or upload a picture.</small>
+      <div class="row">
+        <div class="iconprev" id="iconPrev">🙂</div>
+        <input id="emoji" placeholder="Emoji, e.g. 🦊" style="width:120px">
+        <input id="iconFile" type="file" accept="image/*" style="width:auto">
+      </div>
+      <button id="regBtn" class="gold">Create account</button>
+    </div>
+  </details>
+  <small id="authMsg"></small>
+</div>
+
+<!-- ========================= GAME ============================= -->
+<div id="app" class="hidden">
+  <div><div id="board"></div></div>
+  <div>
+    <div class="panel">
+      <div class="row" style="justify-content:space-between">
+        <b id="meName"></b><button id="logout">Log out</button>
+      </div>
+      <div class="stats" style="margin-top:8px">
+        <span id="meHp"></span><span>⚡ <b id="meAp"></b> AP</span><span>🎯 <b id="meRange"></b></span>
+      </div>
+      <small id="status"></small>
+    </div>
+
+    <div class="panel" id="actions">
+      <h3>Move (or WASD / arrow keys)</h3>
+      <div class="dpad">
+        <span></span><button data-dir="up">↑</button><span></span>
+        <button data-dir="left">←</button><span></span><button data-dir="right">→</button>
+        <span></span><button data-dir="down">↓</button><span></span>
+      </div>
+      <h3 style="margin-top:12px">Selected: <span id="selName">click a player</span></h3>
+      <div class="row">
+        <button id="atkBtn" class="danger">Attack (1)</button>
+        <button id="giveBtn">Give AP</button>
+        <button id="revBtn" class="gold">Revive (6)</button>
+      </div>
+      <div class="row" style="margin-top:8px"><button id="upBtn">+1 Range (2 AP)</button></div>
+    </div>
+
+    <div class="panel hidden" id="jury">
+      <h3>⚖️ Jury vote (closes 4 PM ET)</h3>
+      <small>Click a living player on the board, then vote.</small>
+      <div class="row" style="margin-top:6px"><button id="voteBtn" class="gold">Vote for selected</button><span id="myVote"></span></div>
+    </div>
+
+    <div class="panel"><h3>📜 Feed</h3><div id="feed"></div></div>
+
+    <div class="panel hidden" id="admin">
+      <h3>🛠️ Admin</h3>
+      <div class="row"><button id="aStart">Start game</button><button id="aTick">Force 4 PM tick</button><button id="aReopen" class="danger">Back to lobby</button></div>
+      <div style="overflow-x:auto"><table id="aTable" style="margin-top:8px"></table></div>
+    </div>
+  </div>
+</div>
+<div id="toast" class="hidden"></div>
+
+<script>
+// ====== PUT YOUR SUPABASE PROJECT VALUES HERE (Settings > API) ======
+const SUPABASE_URL = 'https://YOUR-PROJECT.supabase.co';
+const SUPABASE_ANON_KEY = 'YOUR-ANON-KEY';
+// =====================================================================
+
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const $ = id => document.getElementById(id);
+const emailFor = n => n.trim().toLowerCase().replace(/[^a-z0-9]/g, '') + '@gridwars.game';
+
+let game = null, me = null, players = [], selected = null, myVote = null, iconData = null;
+
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.remove('hidden'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.add('hidden'), 3000); }
+// Same shape as the server: square of radius r, plus a "+" one tile longer.
+function inRange(x1, y1, x2, y2, r) {
+  const dx = Math.abs(x1 - x2), dy = Math.abs(y1 - y2);
+  return Math.max(dx, dy) <= r || ((dx === 0 || dy === 0) && dx + dy <= r + 1);
+}
+function iconHtml(icon) {
+  if (icon.startsWith('data:image')) { const i = document.createElement('img'); i.src = icon; return i.outerHTML; }
+  const s = document.createElement('span'); s.textContent = icon; return s.outerHTML;
+}
+const esc = s => { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; };
+
+// ---------- icon picker (images are shrunk to 64x64) ----------
+$('emoji').oninput = e => { iconData = e.target.value.trim(); $('iconPrev').textContent = iconData || '🙂'; };
+$('iconFile').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  const img = new Image();
+  img.onload = () => {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const s = Math.min(img.width, img.height);
+    c.getContext('2d').drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, 64, 64);
+    iconData = c.toDataURL('image/jpeg', 0.85);
+    $('iconPrev').innerHTML = iconHtml(iconData);
+  };
+  img.src = URL.createObjectURL(f);
+};
+
+// ---------- auth ----------
+$('loginBtn').onclick = async () => {
+  const { error } = await sb.auth.signInWithPassword({ email: emailFor($('u').value), password: $('pw').value });
+  if (error) $('authMsg').textContent = error.message; else start();
+};
+$('regBtn').onclick = async () => {
+  const name = $('u').value.trim();
+  if (!name || !iconData) return $('authMsg').textContent = 'Enter a username, password and pick an icon.';
+  let { error } = await sb.auth.signUp({ email: emailFor(name), password: $('pw').value });
+  if (error) return $('authMsg').textContent = error.message;
+  ({ error } = await sb.rpc('register', { p_name: name, p_icon: iconData }));
+  if (error) return $('authMsg').textContent = error.message;
+  start();
+};
+$('logout').onclick = async () => { await sb.auth.signOut(); location.reload(); };
+
+// ---------- data ----------
+async function load() {
+  const uid = (await sb.auth.getUser()).data.user?.id;
+  const [g, pp, m, ev, v] = await Promise.all([
+    sb.from('game').select('*').single(),
+    sb.from('public_players').select('*'),
+    sb.from('players').select('*').eq('id', uid).maybeSingle(),
+    sb.from('events').select('*').order('id', { ascending: false }).limit(60),
+    sb.from('votes').select('*'),
+  ]);
+  game = g.data; players = pp.data || []; me = m.data;
+  myVote = (v.data || []).find(x => x.day === game?.day);
+  render(ev.data || []);
+  if (me?.is_admin) loadAdmin();
+}
+
+function render(events) {
+  if (!me) { $('status').textContent = 'Your account has no player. Ask the admin.'; return; }
+  const n = game.size, b = $('board');
+  b.style.gridTemplateColumns = b.style.gridTemplateRows = `repeat(${n},1fr)`;
+  b.innerHTML = '';
+  const at = {};  // "x,y" -> living player, "gx,y" -> list of dead players who fell there
+  players.forEach(p => {
+    if (p.x == null) return;
+    if (p.alive) at[p.x + ',' + p.y] = p;
+    else (at['g' + p.x + ',' + p.y] ??= []).push(p);
+  });
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const t = document.createElement('div'); t.className = 'tile';
+    if (me.alive && game.status === 'active' && inRange(me.x, me.y, x, y, me.range)) t.classList.add('range');
+    const p = at[x + ',' + y], ghosts = at['g' + x + ',' + y];
+    if (p) {
+      t.innerHTML = iconHtml(p.icon) + `<span class="hp">${'❤️'.repeat(p.hp)}</span>`;
+      t.title = `${p.name} — ${p.hp} HP, range ${p.range}`;
+      if (p.id === me.id) t.classList.add('me');
+      t.onclick = () => select(p);
+    } else if (ghosts) {
+      t.classList.add('ghost'); t.textContent = '💀'; t.title = ghosts.map(g => g.name + ' (dead)').join(', ');
+      t.onclick = () => select(ghosts[0]);
+    }
+    if (selected && p?.id === selected.id) t.classList.add('sel');
+    if (selected && !p && ghosts?.some(g => g.id === selected.id)) t.classList.add('sel');
+    b.appendChild(t);
+  }
+  $('meName').innerHTML = iconHtml(me.icon) + ' ' + esc(me.name) + (me.alive ? '' : ' (eliminated)');
+  $('meHp').textContent = me.alive ? '❤️'.repeat(me.hp) + '🖤'.repeat(Math.max(0, 3 - me.hp)) : '💀';
+  $('meAp').textContent = me.ap; $('meRange').textContent = me.range;
+  const winner = players.find(p => p.id === game.winner);
+  $('status').textContent = game.status === 'lobby' ? `Lobby — ${players.length} registered. Waiting for admin to start.`
+    : game.status === 'ended' ? `Game over! Winner: ${winner?.name}` : `Day ${game.day} · next +1 AP in ${countdown()}`;
+  $('actions').classList.toggle('hidden', !me.alive || game.status !== 'active');
+  $('jury').classList.toggle('hidden', me.alive || game.status !== 'active');
+  const vt = players.find(p => p.id === myVote?.target);
+  $('myVote').textContent = vt ? `Your vote today: ${vt.name}` : 'No vote yet today';
+  $('feed').innerHTML = events.map(e => `<div class="${e.visible_to ? 'priv' : ''}"><time>${new Date(e.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</time>${esc(e.msg)}</div>`).join('');
+  updateButtons();
+}
+
+function select(p) { selected = p; $('selName').textContent = p.name + (p.alive ? '' : ' (dead)'); load(); }
+function updateButtons() {
+  const s = selected && players.find(p => p.id === selected.id);
+  const inR = s && inRange(me.x, me.y, s.x, s.y, me.range);
+  $('atkBtn').disabled = !(s && s.alive && s.id !== me.id && inR && me.ap >= 1);
+  $('giveBtn').disabled = !(s && s.alive && s.id !== me.id && inR && me.ap >= 1);
+  $('revBtn').disabled = !(s && !s.alive && inR && me.ap >= 6);
+  $('upBtn').disabled = me.ap < 2;
+  $('voteBtn').disabled = !(s && s.alive);
+}
+
+// Time until next 4 PM in New York
+function countdown() {
+  const ny = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }));
+  const t = new Date(ny); t.setHours(16, 0, 0, 0); if (ny >= t) t.setDate(t.getDate() + 1);
+  const s = Math.floor((t - ny) / 1000);
+  return `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
+}
+
+// ---------- actions ----------
+async function call(fn, args = {}) {
+  const { error } = await sb.rpc(fn, args);
+  if (error) toast('❌ ' + error.message);
+  await load();
+}
+document.querySelectorAll('[data-dir]').forEach(b => b.onclick = () => call('act_move', { dir: b.dataset.dir }));
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || $('app').classList.contains('hidden')) return;
+  const d = { ArrowUp: 'up', w: 'up', ArrowDown: 'down', s: 'down', ArrowLeft: 'left', a: 'left', ArrowRight: 'right', d: 'right' }[e.key];
+  if (d) { e.preventDefault(); call('act_move', { dir: d }); }
+});
+$('atkBtn').onclick = () => confirm(`Attack ${selected.name}?`) && call('act_attack', { t: selected.id });
+$('giveBtn').onclick = () => {
+  const n = parseInt(prompt(`How much AP to give ${selected.name}?`, '1'));
+  if (n > 0) call('act_give', { t: selected.id, amount: n });
+};
+$('revBtn').onclick = () => confirm(`Spend 6 AP to revive ${selected.name}?`) && call('act_revive', { t: selected.id });
+$('upBtn').onclick = () => confirm('Spend 2 AP for +1 range?') && call('act_upgrade');
+$('voteBtn').onclick = () => call('jury_vote', { t: selected.id });
+
+// ---------- admin ----------
+$('aStart').onclick = () => confirm('Start the game? Everyone gets a random tile.') && call('admin_start');
+$('aTick').onclick = () => confirm('Run the 4 PM payout now?') && call('admin_tick');
+$('aReopen').onclick = () => confirm('Send the game back to the lobby?') && call('admin_reopen');
+async function loadAdmin() {
+  $('admin').classList.remove('hidden');
+  const { data } = await sb.rpc('admin_list');
+  const f = ['hp', 'ap', 'range', 'x', 'y'];
+  $('aTable').innerHTML = '<tr><th>Name</th>' + f.map(k => `<th>${k}</th>`).join('') + '<th>alive</th><th></th></tr>' +
+    (data || []).map(p => `<tr data-id="${p.id}"><td>${esc(p.name)}</td>${f.map(k => `<td><input data-k="${k}" value="${p[k] ?? ''}"></td>`).join('')}<td><input type="checkbox" data-k="alive" ${p.alive ? 'checked' : ''}></td><td><button class="save">Save</button></td></tr>`).join('');
+  $('aTable').querySelectorAll('.save').forEach(btn => btn.onclick = () => {
+    const tr = btn.closest('tr'), v = k => parseInt(tr.querySelector(`[data-k=${k}]`).value);
+    call('admin_set', { t: tr.dataset.id, p_hp: v('hp'), p_ap: v('ap'), p_range: v('range'), p_x: v('x'), p_y: v('y'), p_alive: tr.querySelector('[data-k=alive]').checked });
+  });
+}
+
+// ---------- boot ----------
+async function start() {
+  $('auth').classList.add('hidden'); $('app').classList.remove('hidden');
+  await load();
+  setInterval(() => { if (!document.querySelector('#aTable input:focus')) load(); }, 5000);
+}
+sb.auth.getSession().then(({ data }) => { if (data.session) start(); });
+</script>
+</body>
+</html>

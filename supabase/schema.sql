@@ -1,0 +1,348 @@
+-- =====================================================================
+-- Grid Wars: database schema + all game logic.
+-- Paste this whole file into Supabase > SQL Editor and click Run.
+-- Every action is checked on the server, so players can't cheat by
+-- editing requests in the browser.
+-- =====================================================================
+
+-- ---------- tables ----------------------------------------------------
+create table if not exists game (
+  id        int primary key default 1 check (id = 1),
+  status    text not null default 'lobby' check (status in ('lobby','active','ended')),
+  size      int  not null default 11,
+  start_ap  int  not null default 2,
+  day       int  not null default 0,
+  last_tick date,
+  winner    uuid
+);
+insert into game (id) values (1) on conflict do nothing;
+
+create table if not exists players (
+  id         uuid primary key references auth.users on delete cascade,
+  name       text not null unique check (char_length(name) between 1 and 24),
+  icon       text not null check (char_length(icon) < 30000), -- emoji or small data: image
+  x int, y int,
+  hp         int not null default 3,
+  ap         int not null default 0,
+  range      int not null default 2,
+  alive      boolean not null default true,
+  killed_by  uuid references players(id),
+  is_admin   boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists votes (
+  day    int  not null,
+  voter  uuid not null references players(id) on delete cascade,
+  target uuid not null references players(id) on delete cascade,
+  primary key (day, voter)
+);
+
+create table if not exists events (
+  id         bigserial primary key,
+  ts         timestamptz not null default now(),
+  kind       text not null,
+  msg        text not null,
+  visible_to uuid            -- null = everyone sees it
+);
+
+-- ---------- privacy ---------------------------------------------------
+-- Nobody can read or write tables directly except their own player row.
+alter table game    enable row level security;
+alter table players enable row level security;
+alter table votes   enable row level security;
+alter table events  enable row level security;
+
+drop policy if exists game_read on game;
+create policy game_read on game for select to authenticated using (true);
+drop policy if exists me_read on players;
+create policy me_read on players for select to authenticated using (id = auth.uid());
+drop policy if exists my_votes on votes;
+create policy my_votes on votes for select to authenticated using (voter = auth.uid());
+drop policy if exists events_read on events;
+create policy events_read on events for select to authenticated
+  using (visible_to is null or visible_to = auth.uid());
+
+revoke all on game, players, votes, events from anon, authenticated;
+grant select on game, players, votes, events to authenticated;
+
+-- Public view of the board: everything except AP.
+create or replace view public_players as
+  select id, name, icon, x, y, hp, range, alive, killed_by, is_admin from players;
+revoke all on public_players from anon;
+grant select on public_players to authenticated;
+
+-- ---------- helpers ---------------------------------------------------
+-- Range shape: a (2r+1) square, plus a "+" that reaches one tile further.
+-- range 2 = 5x5 square + the middle tiles of the 7x7 edge.
+create or replace function in_range(x1 int, y1 int, x2 int, y2 int, r int)
+returns boolean language sql immutable as $$
+  select greatest(abs(x1-x2), abs(y1-y2)) <= r
+      or ((x1 = x2 or y1 = y2) and abs(x1-x2) + abs(y1-y2) <= r + 1)
+$$;
+
+create or replace function _log(k text, m text, who uuid default null)
+returns void language sql security definer set search_path = public as $$
+  insert into events(kind, msg, visible_to) values (k, m, who);
+$$;
+
+-- Locks the game (so actions happen one at a time) and returns the caller.
+create or replace function _me(need_alive boolean default true)
+returns players language plpgsql security definer set search_path = public as $$
+declare g game; p players;
+begin
+  select * into g from game where id = 1 for update;
+  if g.status <> 'active' then raise exception 'The game is not running'; end if;
+  select * into p from players where id = auth.uid() for update;
+  if not found then raise exception 'You are not registered'; end if;
+  if need_alive and not p.alive then raise exception 'You are dead'; end if;
+  return p;
+end $$;
+
+create or replace function _target(t uuid)
+returns players language plpgsql security definer set search_path = public as $$
+declare p players;
+begin
+  select * into p from players where id = t for update;
+  if not found then raise exception 'No such player'; end if;
+  return p;
+end $$;
+
+create or replace function _random_free_tile(out fx int, out fy int)
+language plpgsql security definer set search_path = public as $$
+declare sz int;
+begin
+  select size into sz from game where id = 1;
+  select gx, gy into fx, fy
+  from generate_series(0, sz-1) gx cross join generate_series(0, sz-1) gy
+  where not exists (select 1 from players where alive and x = gx and y = gy)
+  order by random() limit 1;
+  if fx is null then raise exception 'Board is full'; end if;
+end $$;
+
+create or replace function _check_win()
+returns void language plpgsql security definer set search_path = public as $$
+declare w players;
+begin
+  if (select count(*) from players where alive) = 1 then
+    select * into w from players where alive;
+    update game set status = 'ended', winner = w.id where id = 1;
+    perform _log('win', format('🏆 %s is the last player standing and wins!', w.name));
+  end if;
+end $$;
+
+-- ---------- registration ---------------------------------------------
+create or replace function register(p_name text, p_icon text)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null then raise exception 'Log in first'; end if;
+  if (select status from game where id = 1) <> 'lobby' then
+    raise exception 'Registration is closed';
+  end if;
+  insert into players(id, name, icon) values (auth.uid(), trim(p_name), p_icon)
+  on conflict (id) do update set name = excluded.name, icon = excluded.icon;
+  perform _log('join', format('%s joined the game', trim(p_name)));
+end $$;
+
+-- ---------- actions ---------------------------------------------------
+create or replace function act_move(dir text)
+returns void language plpgsql security definer set search_path = public as $$
+declare p players; nx int; ny int; sz int;
+begin
+  p := _me();
+  if dir not in ('up','down','left','right') then raise exception 'Bad direction'; end if;
+  if p.ap < 1 then raise exception 'Not enough AP'; end if;
+  select size into sz from game where id = 1;
+  nx := p.x + case dir when 'left' then -1 when 'right' then 1 else 0 end;
+  ny := p.y + case dir when 'up'   then -1 when 'down'  then 1 else 0 end;
+  if nx < 0 or ny < 0 or nx >= sz or ny >= sz then raise exception 'That is the edge of the map'; end if;
+  if exists (select 1 from players where alive and x = nx and y = ny) then
+    raise exception 'That tile is occupied';
+  end if;
+  update players set x = nx, y = ny, ap = ap - 1 where id = p.id;
+end $$;
+
+create or replace function act_attack(t uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare p players; v players;
+begin
+  p := _me(); v := _target(t);
+  if v.id = p.id then raise exception 'You cannot attack yourself'; end if;
+  if not v.alive then raise exception 'That player is already dead'; end if;
+  if p.ap < 1 then raise exception 'Not enough AP'; end if;
+  if not in_range(p.x, p.y, v.x, v.y, p.range) then raise exception 'Target is out of range'; end if;
+  update players set ap = ap - 1 where id = p.id;
+  update players set hp = hp - 1 where id = v.id;
+  perform _log('attack', format('You hit %s (%s HP left)', v.name, v.hp - 1), p.id);
+  if v.hp - 1 <= 0 then
+    update players set alive = false, hp = 0, killed_by = p.id where id = v.id;
+    perform _log('death', format('💀 %s was eliminated by %s', v.name, p.name));
+    perform _check_win();
+  else
+    perform _log('hit', format('You were hit! %s HP left', v.hp - 1), v.id);
+  end if;
+end $$;
+
+create or replace function act_give(t uuid, amount int default 1)
+returns void language plpgsql security definer set search_path = public as $$
+declare p players; v players;
+begin
+  p := _me(); v := _target(t);
+  if v.id = p.id then raise exception 'You cannot give AP to yourself'; end if;
+  if not v.alive then raise exception 'That player is dead'; end if;
+  if amount < 1 then raise exception 'Amount must be at least 1'; end if;
+  if p.ap < amount then raise exception 'Not enough AP'; end if;
+  if not in_range(p.x, p.y, v.x, v.y, p.range) then raise exception 'Target is out of range'; end if;
+  update players set ap = ap - amount where id = p.id;
+  update players set ap = ap + amount where id = v.id;
+  perform _log('give', format('You gave %s AP to %s', amount, v.name), p.id);
+  perform _log('give', format('%s gave you %s AP', p.name, amount), v.id);
+end $$;
+
+create or replace function act_upgrade()
+returns void language plpgsql security definer set search_path = public as $$
+declare p players;
+begin
+  p := _me();
+  if p.ap < 2 then raise exception 'Upgrading range costs 2 AP'; end if;
+  update players set ap = ap - 2, range = range + 1 where id = p.id;
+  perform _log('upgrade', format('%s upgraded their range to %s', p.name, p.range + 1));
+end $$;
+
+-- Revive: 6 AP, reviver must be in range of the dead player's last tile.
+-- Comes back with 1 HP, 0 AP, same range, on an empty tile next to the reviver.
+create or replace function act_revive(t uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare p players; v players; nx int; ny int; sz int;
+begin
+  p := _me(); v := _target(t);
+  if v.alive then raise exception 'That player is alive'; end if;
+  if p.ap < 6 then raise exception 'Reviving costs 6 AP'; end if;
+  if not in_range(p.x, p.y, v.x, v.y, p.range) then
+    raise exception 'You must be in range of where they died';
+  end if;
+  select size into sz from game where id = 1;
+  select gx, gy into nx, ny
+  from (values (-1,-1),(0,-1),(1,-1),(-1,0),(1,0),(-1,1),(0,1),(1,1)) d(dx,dy),
+       lateral (select p.x + d.dx gx, p.y + d.dy gy) c
+  where gx between 0 and sz-1 and gy between 0 and sz-1
+    and not exists (select 1 from players where alive and x = gx and y = gy)
+  order by random() limit 1;
+  if nx is null then select fx, fy into nx, ny from _random_free_tile(); end if;
+  update players set ap = ap - 6 where id = p.id;
+  update players set alive = true, hp = 1, ap = 0, killed_by = null, x = nx, y = ny where id = v.id;
+  perform _log('revive', format('✨ %s revived %s', p.name, v.name));
+end $$;
+
+-- Jury: dead players vote for one living player per day (can change until 4 PM).
+create or replace function jury_vote(t uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare p players; v players; d int;
+begin
+  p := _me(false);
+  if p.alive then raise exception 'Only eliminated players are on the jury'; end if;
+  v := _target(t);
+  if not v.alive then raise exception 'You can only vote for living players'; end if;
+  select day into d from game where id = 1;
+  insert into votes(day, voter, target) values (d, p.id, v.id)
+  on conflict (day, voter) do update set target = excluded.target;
+end $$;
+
+-- ---------- daily tick (4 PM Eastern) --------------------------------
+create or replace function daily_tick(force boolean default false)
+returns void language plpgsql security definer set search_path = public as $$
+declare g game; et timestamp := now() at time zone 'America/New_York';
+        jurors int; need int; r record;
+begin
+  select * into g from game where id = 1 for update;
+  if g.status <> 'active' then return; end if;
+  if not force and (et::time < '16:00' or g.last_tick = et::date) then return; end if;
+
+  select count(*) into jurors from players where not alive;
+  need := case when jurors < 2 then 1 else 2 end;
+  for r in
+    select v.target, pl.name from votes v join players pl on pl.id = v.target
+    where v.day = g.day and pl.alive
+    group by v.target, pl.name having count(*) >= need
+  loop
+    update players set ap = ap + 1 where id = r.target;
+    perform _log('jury', format('⚖️ The jury awarded %s an extra AP', r.name));
+  end loop;
+
+  update players set ap = ap + 1 where alive;
+  update game set day = day + 1, last_tick = et::date where id = 1;
+  perform _log('tick', format('☀️ Day %s: everyone alive got +1 AP', g.day + 1));
+end $$;
+
+-- ---------- admin -----------------------------------------------------
+create or replace function _admin()
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not coalesce((select is_admin from players where id = auth.uid()), false) then
+    raise exception 'Admins only';
+  end if;
+end $$;
+
+create or replace function admin_start()
+returns void language plpgsql security definer set search_path = public as $$
+declare r record; fx int; fy int; g game; et timestamp := now() at time zone 'America/New_York';
+begin
+  perform _admin();
+  select * into g from game where id = 1 for update;
+  if g.status = 'active' then raise exception 'Already running'; end if;
+  update players set x = null, y = null, alive = false;  -- clear board
+  for r in select id from players order by random() loop
+    select * into fx, fy from _random_free_tile();
+    update players set x = fx, y = fy, hp = 3, ap = g.start_ap, range = 2,
+                       alive = true, killed_by = null where id = r.id;
+  end loop;
+  delete from votes;
+  update game set status = 'active', day = 1, winner = null,
+    -- if started before 4 PM, today's 4 PM payout still happens
+    last_tick = case when et::time < '16:00' then et::date - 1 else et::date end
+  where id = 1;
+  perform _log('start', '🚩 The game has started!');
+end $$;
+
+create or replace function admin_tick()
+returns void language plpgsql security definer set search_path = public as $$
+begin perform _admin(); perform daily_tick(true); end $$;
+
+create or replace function admin_reopen()   -- back to lobby (keeps accounts)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  perform _admin();
+  update game set status = 'lobby', day = 0, winner = null where id = 1;
+  perform _log('admin', 'Game reset to lobby by admin');
+end $$;
+
+create or replace function admin_set(t uuid, p_hp int default null, p_ap int default null,
+  p_range int default null, p_x int default null, p_y int default null, p_alive boolean default null)
+returns void language plpgsql security definer set search_path = public as $$
+declare v players;
+begin
+  perform _admin(); v := _target(t);
+  update players set hp = coalesce(p_hp, hp), ap = coalesce(p_ap, ap), range = coalesce(p_range, range),
+    x = coalesce(p_x, x), y = coalesce(p_y, y), alive = coalesce(p_alive, alive) where id = t;
+  -- public notice so edits are never secret; values only shown to that player
+  perform _log('admin', format('🛠️ Admin edited %s', v.name));
+  perform _log('admin', format('Admin set you to hp=%s ap=%s range=%s pos=(%s,%s) alive=%s',
+    coalesce(p_hp, v.hp), coalesce(p_ap, v.ap), coalesce(p_range, v.range),
+    coalesce(p_x, v.x), coalesce(p_y, v.y), coalesce(p_alive, v.alive)), t);
+end $$;
+
+create or replace function admin_list()   -- full stats incl. AP, admins only
+returns setof players language plpgsql security definer set search_path = public as $$
+begin perform _admin(); return query select * from players order by name; end $$;
+
+-- ---------- permissions ----------------------------------------------
+revoke execute on all functions in schema public from public, anon, authenticated;
+grant execute on function register(text,text), act_move(text), act_attack(uuid), act_give(uuid,int),
+  act_upgrade(), act_revive(uuid), jury_vote(uuid), admin_start(), admin_tick(), admin_reopen(),
+  admin_set(uuid,int,int,int,int,int,boolean), admin_list(), in_range(int,int,int,int,int)
+  to authenticated;
+
+-- ---------- scheduler: checks hourly, pays out once after 4 PM ET ----
+create extension if not exists pg_cron;
+select cron.unschedule('daily-tick') where exists (select 1 from cron.job where jobname = 'daily-tick');
+select cron.schedule('daily-tick', '0 * * * *', 'select public.daily_tick(false)');
