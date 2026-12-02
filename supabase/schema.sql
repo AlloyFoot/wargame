@@ -310,14 +310,14 @@ begin
   perform _admin();
   select * into g from game where id = 1 for update;
   if g.status = 'active' then raise exception 'Already running'; end if;
-  update players set x = null, y = null, alive = false;  -- clear board
+  update players set x = null, y = null, alive = false where true;  -- clear board
   for r in select id from players order by random() loop
     select * into fx, fy from _random_free_tile();
     update players set x = fx, y = fy, hp = 3, ap = g.start_ap, range = 2,
                        alive = true, killed_by = null where id = r.id;
   end loop;
-  delete from votes;
-  if p_test then delete from events; end if;
+  delete from votes where true;
+  if p_test then delete from events where true; end if;
   update game set status = 'active', day = 1, winner = null, test = p_test,
     -- if started before 4 PM, today's 4 PM payout still happens
     last_tick = case when et::time < '16:00' then et::date - 1 else et::date end
@@ -373,11 +373,11 @@ begin
   if exists (select 1 from game where id = 1 and status = 'active' and not test) then
     raise exception 'A real game is running. This only ends test runs.';
   end if;
-  update players set killed_by = null;
-  delete from votes;
+  update players set killed_by = null where true;
+  delete from votes where true;
   delete from players where is_bot;
-  delete from events;
-  update players set x = null, y = null, hp = 3, ap = 0, range = 2, alive = true;
+  delete from events where true;
+  update players set x = null, y = null, hp = 3, ap = 0, range = 2, alive = true where true;
   update game set status = 'lobby', test = false, day = 0, winner = null where id = 1;
   perform _log('admin', '🧪 Test run over. Back to the lobby.');
 end $$;
