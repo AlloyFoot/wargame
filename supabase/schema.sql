@@ -331,9 +331,16 @@ begin
     coalesce(p_x, v.x), coalesce(p_y, v.y), coalesce(p_alive, v.alive)), t);
 end $$;
 
-create or replace function admin_list()   -- full stats incl. AP, admins only
+-- Full stats incl. AP, admins only. Every use is announced to everyone.
+create or replace function admin_list()
 returns setof players language plpgsql security definer set search_path = public as $$
-begin perform _admin(); return query select * from players order by name; end $$;
+declare a text;
+begin
+  perform _admin();
+  select name into a from players where id = auth.uid();
+  perform _log('admin', format('👁️ Admin %s opened everyone''s stats (including AP)', a));
+  return query select * from players order by name;
+end $$;
 
 -- ---------- permissions ----------------------------------------------
 revoke execute on all functions in schema public from public, anon, authenticated;
