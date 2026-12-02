@@ -41,6 +41,11 @@
   table { width:100%; font-size:12px; border-collapse:collapse; } td,th { padding:2px 4px; text-align:left; }
   td input { padding:2px; width:42px; }
   small { color:#9bb; }
+  #testBanner { grid-column:1/-1; background:#7a4dd8; text-align:center; padding:6px; border-radius:8px; font-weight:bold; }
+  #modal { position:fixed; inset:0; background:#000a; display:flex; align-items:center; justify-content:center; z-index:50; }
+  #modal > div { background:var(--panel); border:2px solid var(--accent); border-radius:16px; padding:28px; max-width:420px; text-align:center; font-size:22px; display:grid; gap:18px; }
+  .votebtn.on { background:var(--accent); color:#000; }
+  select { font:inherit; padding:6px; border-radius:8px; background:#0e1c15; color:var(--text); border:1px solid #456; }
 </style>
 </head>
 <body>
@@ -68,6 +73,7 @@
 
 <!-- ========================= GAME ============================= -->
 <div id="app" class="hidden">
+  <div id="testBanner" class="hidden">🧪 TEST RUN: nothing here counts</div>
   <div><div id="board"></div></div>
   <div>
     <div class="panel">
@@ -97,15 +103,19 @@
     </div>
 
     <div class="panel hidden" id="jury">
-      <h3>⚖️ Jury vote (closes 4 PM ET)</h3>
-      <small>Click a living player on the board, then vote.</small>
-      <div class="row" style="margin-top:6px"><button id="voteBtn" class="gold">Vote for selected</button><span id="myVote"></span></div>
+      <h3>⚖️ You're on the jury</h3>
+      <small>Vote for one living player each day. You can change it until 4 PM ET.
+        With 1 juror, their pick gets +1 AP. With 2+ jurors, anyone with 2+ votes gets +1 AP.</small>
+      <div class="row" id="voteList" style="margin-top:8px"></div>
+      <small id="myVote"></small>
     </div>
 
     <div class="panel"><h3>📜 Feed</h3><div id="feed"></div></div>
 
     <div class="panel hidden" id="admin">
       <h3>🛠️ Admin</h3>
+      <div class="row" style="margin-bottom:8px">Playing as <select id="actAs"><option value="">Me</option></select></div>
+      <div class="row" style="margin-bottom:8px"><button id="aTest" class="gold">🧪 Start test run</button><button id="aBots">🤖 Add 3 bots</button><button id="aEndTest" class="danger">End test</button></div>
       <div class="row"><button id="aStart">Start game</button><button id="aTick">Force 4 PM tick</button><button id="aReopen" class="danger">Back to lobby</button></div>
       <div class="row" style="margin-top:8px"><button id="aReveal" class="gold">👁️ Reveal all stats (everyone is notified)</button><button id="aHide" class="hidden">Hide</button></div>
       <div style="overflow-x:auto"><table id="aTable" style="margin-top:8px"></table></div>
@@ -113,6 +123,7 @@
   </div>
 </div>
 <div id="toast" class="hidden"></div>
+<div id="modal" class="hidden"><div><div id="modalMsg"></div><button id="modalOk">OK</button></div></div>
 
 <script>
 // ====== PUT YOUR SUPABASE PROJECT VALUES HERE (Settings > API) ======
@@ -124,7 +135,10 @@ const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const $ = id => document.getElementById(id);
 const emailFor = n => n.trim().toLowerCase().replace(/[^a-z0-9]/g, '') + '@gridwars.game';
 
-let game = null, me = null, players = [], selected = null, myVote = null, iconData = null;
+let game = null, me = null, players = [], selected = null, myVote = null, iconData = null, actingAs = '';
+// Who you're controlling: yourself, or (admin only) a test bot. Bot AP is unknown here, so the server decides.
+const actor = () => (actingAs && players.find(p => p.id === actingAs)) || me;
+const actorAp = () => actor() === me ? me.ap : Infinity;
 
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.remove('hidden'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.add('hidden'), 3000); }
 // Same shape as the server: square of radius r, plus a "+" one tile longer.
@@ -182,11 +196,43 @@ async function load() {
   game = g.data; players = pp.data || []; me = m.data;
   myVote = (v.data || []).find(x => x.day === game?.day);
   render(ev.data || []);
-  if (me?.is_admin) $('admin').classList.remove('hidden');
+  if (me?.is_admin) { $('admin').classList.remove('hidden'); fillBots(); }
+  popups(ev.data || []);
 }
+
+// Big pop-up for deaths, revives, jury awards, the start and the win.
+const BIG = ['death', 'dead', 'revive', 'revived', 'jury', 'win', 'start'];
+let popQueue = [];
+function popups(events) {
+  if (!me || !events.length) return;
+  const key = 'gw_seen_' + me.id, seen = parseInt(localStorage.getItem(key));
+  const top = Math.max(...events.map(e => e.id));
+  localStorage.setItem(key, Math.max(top, seen || 0));
+  if (isNaN(seen)) return;  // first visit: don't replay history
+  events.filter(e => e.id > seen && BIG.includes(e.kind)).reverse()
+    // you get your own personal death message, so skip the public one about you
+    .filter(e => !(e.kind === 'death' && e.msg.startsWith('💀 ' + me.name + ' was')))
+    .forEach(e => popQueue.push(e.msg));
+  showNextPopup();
+}
+function showNextPopup() {
+  if (!$('modal').classList.contains('hidden') || !popQueue.length) return;
+  $('modalMsg').textContent = popQueue.shift(); $('modal').classList.remove('hidden');
+}
+$('modalOk').onclick = () => { $('modal').classList.add('hidden'); showNextPopup(); };
+
+function fillBots() {
+  const bots = players.filter(p => p.is_bot), sel = $('actAs');
+  if (actingAs && !bots.some(b => b.id === actingAs)) actingAs = '';
+  sel.innerHTML = '<option value="">Me</option>' + bots.map(b => `<option value="${b.id}">${esc(b.name)}${b.alive ? '' : ' 💀'}</option>`).join('');
+  sel.value = actingAs;
+}
+$('actAs').onchange = e => { actingAs = e.target.value; load(); };
 
 function render(events) {
   if (!me) { $('status').textContent = 'Your account has no player. Ask the admin.'; return; }
+  const A = actor();
+  $('testBanner').classList.toggle('hidden', !game.test);
   const n = game.size, b = $('board');
   b.style.gridTemplateColumns = b.style.gridTemplateRows = `repeat(${n},1fr)`;
   b.innerHTML = '';
@@ -198,12 +244,12 @@ function render(events) {
   });
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
     const t = document.createElement('div'); t.className = 'tile';
-    if (me.alive && game.status === 'active' && inRange(me.x, me.y, x, y, me.range)) t.classList.add('range');
+    if (A.alive && game.status === 'active' && inRange(A.x, A.y, x, y, A.range)) t.classList.add('range');
     const p = at[x + ',' + y], ghosts = at['g' + x + ',' + y];
     if (p) {
       t.innerHTML = iconHtml(p.icon) + `<span class="hp">${'❤️'.repeat(p.hp)}</span>`;
       t.title = `${p.name} — ${p.hp} HP, range ${p.range}`;
-      if (p.id === me.id) t.classList.add('me');
+      if (p.id === A.id) t.classList.add('me');
       t.onclick = () => select(p);
     } else if (ghosts) {
       t.classList.add('ghost'); t.textContent = '💀'; t.title = ghosts.map(g => g.name + ' (dead)').join(', ');
@@ -213,29 +259,36 @@ function render(events) {
     if (selected && !p && ghosts?.some(g => g.id === selected.id)) t.classList.add('sel');
     b.appendChild(t);
   }
-  $('meName').innerHTML = iconHtml(me.icon) + ' ' + esc(me.name) + (me.alive ? '' : ' (eliminated)');
-  $('meHp').textContent = me.alive ? '❤️'.repeat(me.hp) + '🖤'.repeat(Math.max(0, 3 - me.hp)) : '💀';
-  $('meAp').textContent = me.ap; $('meRange').textContent = me.range;
+  $('meName').innerHTML = iconHtml(A.icon) + ' ' + esc(A.name) + (A.alive ? '' : ' (eliminated)') + (A !== me ? ' <small>(bot)</small>' : '');
+  $('meHp').textContent = A.alive ? '❤️'.repeat(A.hp) + '🖤'.repeat(Math.max(0, 3 - A.hp)) : '💀';
+  $('meAp').textContent = A === me ? me.ap : '?'; $('meRange').textContent = A.range;
   const winner = players.find(p => p.id === game.winner);
   $('status').textContent = game.status === 'lobby' ? `Lobby — ${players.length} registered. Waiting for admin to start.`
     : game.status === 'ended' ? `Game over! Winner: ${winner?.name}` : `Day ${game.day} · next +1 AP in ${countdown()}`;
-  $('actions').classList.toggle('hidden', !me.alive || game.status !== 'active');
-  $('jury').classList.toggle('hidden', me.alive || game.status !== 'active');
-  const vt = players.find(p => p.id === myVote?.target);
-  $('myVote').textContent = vt ? `Your vote today: ${vt.name}` : 'No vote yet today';
+  $('actions').classList.toggle('hidden', !A.alive || game.status !== 'active');
+  $('jury').classList.toggle('hidden', A.alive || game.status !== 'active');
+  const vote = A === me ? myVote?.target : null;
+  $('voteList').innerHTML = '';
+  players.filter(p => p.alive).forEach(p => {
+    const b = document.createElement('button'); b.className = 'votebtn' + (p.id === vote ? ' on' : '');
+    b.innerHTML = iconHtml(p.icon) + ' ' + esc(p.name);
+    b.onclick = () => act('vote', { t: p.id });
+    $('voteList').appendChild(b);
+  });
+  const vt = players.find(p => p.id === vote);
+  $('myVote').textContent = A !== me ? '' : vt ? `Your vote today: ${vt.name}` : 'No vote yet today';
   $('feed').innerHTML = events.map(e => `<div class="${e.visible_to ? 'priv' : ''}"><time>${new Date(e.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</time>${esc(e.msg)}</div>`).join('');
   updateButtons();
 }
 
 function select(p) { selected = p; $('selName').textContent = p.name + (p.alive ? '' : ' (dead)'); load(); }
 function updateButtons() {
-  const s = selected && players.find(p => p.id === selected.id);
-  const inR = s && inRange(me.x, me.y, s.x, s.y, me.range);
-  $('atkBtn').disabled = !(s && s.alive && s.id !== me.id && inR && me.ap >= 1);
-  $('giveBtn').disabled = !(s && s.alive && s.id !== me.id && inR && me.ap >= 1);
-  $('revBtn').disabled = !(s && !s.alive && inR && me.ap >= 6);
-  $('upBtn').disabled = me.ap < 2;
-  $('voteBtn').disabled = !(s && s.alive);
+  const A = actor(), ap = actorAp(), s = selected && players.find(p => p.id === selected.id);
+  const inR = s && inRange(A.x, A.y, s.x, s.y, A.range);
+  $('atkBtn').disabled = !(s && s.alive && s.id !== A.id && inR && ap >= 1);
+  $('giveBtn').disabled = !(s && s.alive && s.id !== A.id && inR && ap >= 1);
+  $('revBtn').disabled = !(s && !s.alive && inR && ap >= 6);
+  $('upBtn').disabled = ap < 2;
 }
 
 // Time until next 4 PM in New York
@@ -252,23 +305,30 @@ async function call(fn, args = {}) {
   if (error) toast('❌ ' + error.message);
   await load();
 }
-document.querySelectorAll('[data-dir]').forEach(b => b.onclick = () => call('act_move', { dir: b.dataset.dir }));
+const FN = { move: 'act_move', attack: 'act_attack', give: 'act_give', upgrade: 'act_upgrade', revive: 'act_revive', vote: 'jury_vote' };
+function act(action, args = {}) {
+  if (actingAs) return call('admin_act', { bot: actingAs, action, t: args.t ?? null, dir: args.dir ?? null, amount: args.amount ?? 1 });
+  return call(FN[action], args);
+}
+document.querySelectorAll('[data-dir]').forEach(b => b.onclick = () => act('move', { dir: b.dataset.dir }));
 document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || $('app').classList.contains('hidden')) return;
   const d = { ArrowUp: 'up', w: 'up', ArrowDown: 'down', s: 'down', ArrowLeft: 'left', a: 'left', ArrowRight: 'right', d: 'right' }[e.key];
-  if (d) { e.preventDefault(); call('act_move', { dir: d }); }
+  if (d) { e.preventDefault(); act('move', { dir: d }); }
 });
-$('atkBtn').onclick = () => confirm(`Attack ${selected.name}?`) && call('act_attack', { t: selected.id });
+$('atkBtn').onclick = () => confirm(`Attack ${selected.name}?`) && act('attack', { t: selected.id });
 $('giveBtn').onclick = () => {
   const n = parseInt(prompt(`How much AP to give ${selected.name}?`, '1'));
-  if (n > 0) call('act_give', { t: selected.id, amount: n });
+  if (n > 0) act('give', { t: selected.id, amount: n });
 };
-$('revBtn').onclick = () => confirm(`Spend 6 AP to revive ${selected.name}?`) && call('act_revive', { t: selected.id });
-$('upBtn').onclick = () => confirm('Spend 2 AP for +1 range?') && call('act_upgrade');
-$('voteBtn').onclick = () => call('jury_vote', { t: selected.id });
+$('revBtn').onclick = () => confirm(`Spend 6 AP to revive ${selected.name}?`) && act('revive', { t: selected.id });
+$('upBtn').onclick = () => confirm('Spend 2 AP for +1 range?') && act('upgrade');
 
 // ---------- admin ----------
-$('aStart').onclick = () => confirm('Start the game? Everyone gets a random tile.') && call('admin_start');
+$('aStart').onclick = () => confirm('Start the REAL game? Everyone gets a random tile.') && call('admin_start', { p_test: false });
+$('aTest').onclick = () => confirm('Start a TEST run? Everyone registered gets placed; the feed is wiped. End it with "End test".') && call('admin_start', { p_test: true });
+$('aBots').onclick = () => call('admin_add_bots', { n: 3 });
+$('aEndTest').onclick = () => confirm('End the test? Bots are deleted, the feed is wiped, and it goes back to the lobby.') && (actingAs = '', call('admin_end_test'));
 $('aTick').onclick = () => confirm('Run the 4 PM payout now?') && call('admin_tick');
 $('aReopen').onclick = () => confirm('Send the game back to the lobby?') && call('admin_reopen');
 $('aReveal').onclick = () => confirm("Reveal everyone's HP/AP? A notice goes to all players.") && loadAdmin();

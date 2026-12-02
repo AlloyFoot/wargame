@@ -46,6 +46,11 @@ create table if not exists events (
   visible_to uuid            -- null = everyone sees it
 );
 
+-- columns added after the first version (safe to re-run)
+alter table game    add column if not exists test   boolean not null default false;
+alter table players add column if not exists is_bot boolean not null default false;
+alter table players drop constraint if exists players_id_fkey;  -- test bots have no login
+
 -- ---------- privacy ---------------------------------------------------
 -- Nobody can read or write tables directly except their own player row.
 alter table game    enable row level security;
@@ -68,7 +73,7 @@ grant select on game, players, votes, events to authenticated;
 
 -- Public view of the board: everything except AP.
 create or replace view public_players as
-  select id, name, icon, x, y, hp, range, alive, killed_by, is_admin from players;
+  select id, name, icon, x, y, hp, range, alive, killed_by, is_admin, is_bot from players;
 revoke all on public_players from anon;
 grant select on public_players to authenticated;
 
@@ -86,6 +91,18 @@ returns void language sql security definer set search_path = public as $$
   insert into events(kind, msg, visible_to) values (k, m, who);
 $$;
 
+create or replace function _uid()
+returns uuid language plpgsql security definer set search_path = public as $$
+declare b uuid := nullif(current_setting('app.act_as', true), '')::uuid;
+begin
+  if b is not null
+     and coalesce((select is_admin from players where id = auth.uid()), false)
+     and exists (select 1 from players where id = b and is_bot) then
+    return b;
+  end if;
+  return auth.uid();
+end $$;
+
 -- Locks the game (so actions happen one at a time) and returns the caller.
 create or replace function _me(need_alive boolean default true)
 returns players language plpgsql security definer set search_path = public as $$
@@ -93,7 +110,7 @@ declare g game; p players;
 begin
   select * into g from game where id = 1 for update;
   if g.status <> 'active' then raise exception 'The game is not running'; end if;
-  select * into p from players where id = auth.uid() for update;
+  select * into p from players where id = _uid() for update;
   if not found then raise exception 'You are not registered'; end if;
   if need_alive and not p.alive then raise exception 'You are dead'; end if;
   return p;
@@ -177,6 +194,7 @@ begin
   if v.hp - 1 <= 0 then
     update players set alive = false, hp = 0, killed_by = p.id where id = v.id;
     perform _log('death', format('💀 %s was eliminated by %s', v.name, p.name));
+    perform _log('dead', format('☠️ You were eliminated by %s. You are now on the jury and can vote each day.', p.name), v.id);
     perform _check_win();
   else
     perform _log('hit', format('You were hit! %s HP left', v.hp - 1), v.id);
@@ -232,6 +250,7 @@ begin
   update players set ap = ap - 6 where id = p.id;
   update players set alive = true, hp = 1, ap = 0, killed_by = null, x = nx, y = ny where id = v.id;
   perform _log('revive', format('✨ %s revived %s', p.name, v.name));
+  perform _log('revived', format('✨ %s brought you back with 1 HP!', p.name), v.id);
 end $$;
 
 -- Jury: dead players vote for one living player per day (can change until 4 PM).
@@ -283,7 +302,8 @@ begin
   end if;
 end $$;
 
-create or replace function admin_start()
+drop function if exists admin_start();
+create or replace function admin_start(p_test boolean default false)
 returns void language plpgsql security definer set search_path = public as $$
 declare r record; fx int; fy int; g game; et timestamp := now() at time zone 'America/New_York';
 begin
@@ -297,11 +317,69 @@ begin
                        alive = true, killed_by = null where id = r.id;
   end loop;
   delete from votes;
-  update game set status = 'active', day = 1, winner = null,
+  if p_test then delete from events; end if;
+  update game set status = 'active', day = 1, winner = null, test = p_test,
     -- if started before 4 PM, today's 4 PM payout still happens
     last_tick = case when et::time < '16:00' then et::date - 1 else et::date end
   where id = 1;
-  perform _log('start', '🚩 The game has started!');
+  perform _log('start', case when p_test then '🧪 TEST RUN started. Nothing here counts.'
+                                else '🚩 The game has started!' end);
+end $$;
+
+-- Test bots: fake players the admin can control.
+create or replace function admin_add_bots(n int default 3)
+returns void language plpgsql security definer set search_path = public as $$
+declare i int; k int; fx int; fy int; st text;
+begin
+  perform _admin();
+  select status into st from game where id = 1 for update;
+  select count(*) into k from players where is_bot;
+  for i in 1..least(n, 20) loop
+    k := k + 1;
+    if st = 'active' then select * into fx, fy from _random_free_tile(); else fx := null; fy := null; end if;
+    insert into players(id, name, icon, is_bot, x, y, ap, alive)
+    values (gen_random_uuid(), 'Bot ' || k,
+            (array['🤖','👾','🦾','🛸','🎃','👻'])[1 + k % 6], true, fx, fy,
+            (select start_ap from game where id = 1), true);
+  end loop;
+  perform _log('admin', format('🤖 Admin added %s test bot(s)', n));
+end $$;
+
+-- Do an action as one of the bots.
+create or replace function admin_act(bot uuid, action text, t uuid default null,
+                                     dir text default null, amount int default 1)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  perform _admin();
+  if not exists (select 1 from players where id = bot and is_bot) then raise exception 'Not a bot'; end if;
+  perform set_config('app.act_as', bot::text, true);
+  case action
+    when 'move'    then perform act_move(dir);
+    when 'attack'  then perform act_attack(t);
+    when 'give'    then perform act_give(t, amount);
+    when 'upgrade' then perform act_upgrade();
+    when 'revive'  then perform act_revive(t);
+    when 'vote'    then perform jury_vote(t);
+    else raise exception 'Unknown action';
+  end case;
+  perform set_config('app.act_as', '', true);
+end $$;
+
+-- End a test: remove bots, wipe the feed and votes, back to the lobby.
+create or replace function admin_end_test()
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  perform _admin();
+  if exists (select 1 from game where id = 1 and status = 'active' and not test) then
+    raise exception 'A real game is running. This only ends test runs.';
+  end if;
+  update players set killed_by = null;
+  delete from votes;
+  delete from players where is_bot;
+  delete from events;
+  update players set x = null, y = null, hp = 3, ap = 0, range = 2, alive = true;
+  update game set status = 'lobby', test = false, day = 0, winner = null where id = 1;
+  perform _log('admin', '🧪 Test run over. Back to the lobby.');
 end $$;
 
 create or replace function admin_tick()
@@ -345,7 +423,8 @@ end $$;
 -- ---------- permissions ----------------------------------------------
 revoke execute on all functions in schema public from public, anon, authenticated;
 grant execute on function register(text,text), act_move(text), act_attack(uuid), act_give(uuid,int),
-  act_upgrade(), act_revive(uuid), jury_vote(uuid), admin_start(), admin_tick(), admin_reopen(),
+  act_upgrade(), act_revive(uuid), jury_vote(uuid), admin_start(boolean), admin_tick(), admin_reopen(),
+  admin_add_bots(int), admin_act(uuid,text,uuid,text,int), admin_end_test(),
   admin_set(uuid,int,int,int,int,int,boolean), admin_list(), in_range(int,int,int,int,int)
   to authenticated;
 

@@ -48,3 +48,13 @@ A daily-AP grid battle game for a small group. 11×11 board, 3 HP, 2 starting AP
 
 To change the starting AP or board size, run this in SQL Editor before you start the game:
 `update game set start_ap = 2, size = 11;`
+
+## Test runs
+1. In the Admin panel, click **🤖 Add 3 bots** (as many times as you like), then **🧪 Start test run**.
+2. Use **Playing as** to switch between yourself and any bot. Move, attack, give AP, revive and vote as them, to try out deaths, the jury and revives.
+3. Click **End test** when you're done. It deletes the bots, wipes the feed and votes, and returns to the lobby. Real accounts stay.
+
+A purple "TEST RUN" banner shows for everyone during a test. You can only control bots, never real players.
+
+## Updating the database
+After pulling a new version, paste the whole `supabase/schema.sql` into the SQL Editor and run it again. It's safe to re-run: it keeps your players and the game.
