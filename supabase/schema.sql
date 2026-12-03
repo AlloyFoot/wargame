@@ -142,9 +142,8 @@ begin
   if fx is null then raise exception 'Board is full'; end if;
 end $$;
 
--- A spawn tile that's spread out: at least 4 tiles from everyone (counting diagonals),
--- picked at random from the tiles that are about as far from everyone as possible.
--- Never on the outer edge. If the board is too crowded for 4, it uses the farthest tiles it can find.
+-- A random spawn tile at least 2 tiles from everyone (counting diagonals), so nobody starts touching.
+-- Never on the outer edge. If the board is too crowded for 2, it uses the farthest tiles it can find.
 create or replace function _spread_tile(out fx int, out fy int)
 language plpgsql security definer set search_path = public as $$
 declare sz int;
@@ -159,7 +158,7 @@ begin
     from free
   )
   select gx, gy into fx, fy from scored
-  where d >= (select case when max(d) >= 4 then greatest(4, max(d) - 1) else max(d) end from scored)
+  where d >= (select least(2, max(d)) from scored)
   order by random() limit 1;
   if fx is null then select * into fx, fy from _random_free_tile(); end if;  -- board too crowded
 end $$;
@@ -358,7 +357,7 @@ create or replace function _place_all()
 returns void language plpgsql security definer set search_path = public as $$
 declare r record; fx int; fy int; tries int := 0; closest int;
 begin
-  loop  -- random placement can box itself in, so retry until everyone is 4+ apart
+  loop  -- random placement can box itself in, so retry until everyone is 2+ apart
     tries := tries + 1;
     update players set x = null, y = null, alive = false where true;  -- clear board
     for r in select id from players order by random() loop
@@ -367,7 +366,7 @@ begin
     end loop;
     select min(greatest(abs(a.x - b.x), abs(a.y - b.y))) into closest
     from players a join players b on a.id < b.id;
-    exit when closest is null or closest >= 4 or tries >= 200;
+    exit when closest is null or closest >= 2 or tries >= 200;
   end loop;
 end $$;
 
