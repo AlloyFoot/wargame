@@ -144,14 +144,14 @@ end $$;
 
 -- A spawn tile that's spread out: at least 4 tiles from everyone (counting diagonals),
 -- picked at random from the tiles that are about as far from everyone as possible.
--- If the board is too crowded for 4, it uses the farthest tiles it can find.
+-- Never on the outer edge. If the board is too crowded for 4, it uses the farthest tiles it can find.
 create or replace function _spread_tile(out fx int, out fy int)
 language plpgsql security definer set search_path = public as $$
 declare sz int;
 begin
   select size into sz from game where id = 1;
   with free as (
-    select gx, gy from generate_series(0, sz-1) gx cross join generate_series(0, sz-1) gy
+    select gx, gy from generate_series(1, sz-2) gx cross join generate_series(1, sz-2) gy  -- no edge tiles
     where not exists (select 1 from players where alive and x = gx and y = gy)
   ), scored as (
     select gx, gy, coalesce((select min(greatest(abs(gx - x), abs(gy - y)))
