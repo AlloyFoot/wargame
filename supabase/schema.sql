@@ -550,3 +550,6 @@ grant execute on function register(text,text), act_move(text), act_attack(uuid),
 create extension if not exists pg_cron;
 select cron.unschedule('daily-tick') where exists (select 1 from cron.job where jobname = 'daily-tick');
 select cron.schedule('daily-tick', '0 * * * *', 'select public.daily_tick(false)');
+
+-- tell the API to pick up new/changed functions right away
+notify pgrst, 'reload schema';
