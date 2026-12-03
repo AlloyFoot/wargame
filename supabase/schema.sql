@@ -224,7 +224,7 @@ begin
   p := _me();
   if p.ap < 2 then raise exception 'Upgrading range costs 2 AP'; end if;
   update players set ap = ap - 2, range = range + 1 where id = p.id;
-  perform _log('upgrade', format('%s upgraded their range to %s', p.name, p.range + 1));
+  perform _log('upgrade', format('You upgraded your range to %s', p.range + 1), p.id);  -- private
 end $$;
 
 -- Revive: 6 AP, reviver must be in range of the dead player's last tile.
