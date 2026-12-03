@@ -49,6 +49,8 @@ create table if not exists events (
 -- columns added after the first version (safe to re-run)
 alter table game    add column if not exists test   boolean not null default false;
 alter table game    add column if not exists max_range int not null default 4;
+alter table game drop constraint if exists game_status_check;
+alter table game add constraint game_status_check check (status in ('lobby','pregame','active','ended'));
 alter table players add column if not exists is_bot boolean not null default false;
 alter table players drop constraint if exists players_id_fkey;  -- test bots have no login
 
@@ -155,11 +157,15 @@ create or replace function register(p_name text, p_icon text)
 returns void language plpgsql security definer set search_path = public as $$
 begin
   if auth.uid() is null then raise exception 'Log in first'; end if;
-  if (select status from game where id = 1) <> 'lobby' then
+  if (select status from game where id = 1) not in ('lobby', 'pregame') then
     raise exception 'Registration is closed';
   end if;
   insert into players(id, name, icon) values (auth.uid(), trim(p_name), p_icon)
   on conflict (id) do update set name = excluded.name, icon = excluded.icon;
+  -- joining after positions are revealed: drop them on a free tile right away
+  if (select status from game where id = 1) = 'pregame' then
+    update players set (x, y) = (select fx, fy from _random_free_tile()) where id = auth.uid() and x is null;
+  end if;
   perform _log('join', format('%s joined the game', trim(p_name)));
 end $$;
 
@@ -305,6 +311,31 @@ begin
   end if;
 end $$;
 
+-- Put every player on a random free tile.
+create or replace function _place_all()
+returns void language plpgsql security definer set search_path = public as $$
+declare r record; fx int; fy int;
+begin
+  update players set x = null, y = null, alive = false where true;  -- clear board
+  for r in select id from players order by random() loop
+    select * into fx, fy from _random_free_tile();
+    update players set x = fx, y = fy, alive = true, killed_by = null where id = r.id;
+  end loop;
+end $$;
+
+-- Pre-game: show everyone's starting spot so people can plan alliances. No actions yet.
+create or replace function admin_place()
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  perform _admin();
+  if (select status from game where id = 1 for update) not in ('lobby', 'pregame') then
+    raise exception 'The game is already running';
+  end if;
+  perform _place_all();
+  update game set status = 'pregame', test = false where id = 1;
+  perform _log('start', '📍 Starting positions are out! Make your alliances before the game starts.');
+end $$;
+
 drop function if exists admin_start();
 create or replace function admin_start(p_test boolean default false)
 returns void language plpgsql security definer set search_path = public as $$
@@ -313,12 +344,9 @@ begin
   perform _admin();
   select * into g from game where id = 1 for update;
   if g.status = 'active' then raise exception 'Already running'; end if;
-  update players set x = null, y = null, alive = false where true;  -- clear board
-  for r in select id from players order by random() loop
-    select * into fx, fy from _random_free_tile();
-    update players set x = fx, y = fy, hp = 3, ap = g.start_ap, range = 2,
-                       alive = true, killed_by = null where id = r.id;
-  end loop;
+  -- keep the revealed pre-game spots (unless this is a test run)
+  if g.status <> 'pregame' or p_test then perform _place_all(); end if;
+  update players set hp = 3, ap = g.start_ap, range = 2, alive = true, killed_by = null where x is not null;
   delete from votes where true;
   if p_test then delete from events where true; end if;
   update game set status = 'active', day = 1, winner = null, test = p_test,
@@ -559,7 +587,7 @@ grant execute on function register(text,text), act_move(text), act_attack(uuid),
   act_upgrade(), act_revive(uuid), jury_vote(uuid), admin_start(boolean), admin_tick(), admin_reopen(),
   admin_add_bots(int), admin_act(uuid,text,uuid,text,int), admin_end_test(),
   jury_status(), chat_create(text,uuid[]), chat_add(bigint,uuid), chat_leave(bigint),
-  chat_send(bigint,text), my_chats(), can_see_chat(bigint), admin_remove(uuid),
+  chat_send(bigint,text), my_chats(), can_see_chat(bigint), admin_remove(uuid), admin_place(),
   admin_set(uuid,int,int,int,int,int,boolean), admin_list(), in_range(int,int,int,int,int)
   to authenticated;
 

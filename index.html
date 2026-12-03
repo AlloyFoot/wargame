@@ -145,7 +145,7 @@
       <h3>🛠️ Admin</h3>
       <div class="row" style="margin-bottom:8px">Playing as <select id="actAs"><option value="">Me</option></select></div>
       <div class="row" style="margin-bottom:8px"><button id="aTest" class="gold">🧪 Start test run</button><button id="aBots">🤖 Add 3 bots</button><button id="aEndTest" class="danger">End test</button></div>
-      <div class="row"><button id="aStart">Start game</button><button id="aTick">Force 4 PM tick</button><button id="aReopen" class="danger">Back to lobby</button></div>
+      <div class="row"><button id="aPlace">📍 Reveal positions</button><button id="aStart">Start game</button><button id="aTick">Force 4 PM tick</button><button id="aReopen" class="danger">Back to lobby</button></div>
       <div class="row" style="margin-top:8px"><select id="aRemoveWho"></select><button id="aRemove" class="danger">🗑️ Remove player</button></div>
       <div class="row" style="margin-top:8px"><button id="aReveal" class="gold">👁️ Reveal all stats (everyone is notified)</button><button id="aHide" class="hidden">Hide</button></div>
       <div style="overflow-x:auto"><table id="aTable" style="margin-top:8px"></table></div>
@@ -290,7 +290,7 @@ function render(events) {
   });
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
     const t = document.createElement('div'); t.className = 'tile';
-    if (A.alive && game.status === 'active' && inRange(A.x, A.y, x, y, A.range)) t.classList.add('range');
+    if (A.alive && ['active', 'pregame'].includes(game.status) && inRange(A.x, A.y, x, y, A.range)) t.classList.add('range');
     const p = at[x + ',' + y], ghosts = at['g' + x + ',' + y];
     if (p) {
       t.innerHTML = iconHtml(p.icon) + `<span class="hp">${'❤️'.repeat(p.hp)}</span>`;
@@ -310,6 +310,7 @@ function render(events) {
   $('meAp').textContent = A === me ? me.ap : '?'; $('meRange').textContent = A.range;
   const winner = players.find(p => p.id === game.winner);
   $('status').textContent = game.status === 'lobby' ? `Lobby — ${players.length} registered. Waiting for admin to start.`
+    : game.status === 'pregame' ? `📍 Pre-game: these are the starting spots. Make alliances in Chat! No moves until the game starts.`
     : game.status === 'ended' ? `Game over! Winner: ${winner?.name}` : `Day ${game.day} · next +1 AP in ${countdown()}`;
   $('actions').classList.toggle('hidden', !A.alive || game.status !== 'active');
   $('jury').classList.toggle('hidden', A.alive || game.status !== 'active');
@@ -451,7 +452,8 @@ $('ngCreate').onclick = async () => {
 };
 
 // ---------- admin ----------
-$('aStart').onclick = () => confirm('Start the REAL game? Everyone gets a random tile.') && call('admin_start', { p_test: false });
+$('aPlace').onclick = () => confirm(game.status === 'pregame' ? 'Re-roll everyone\'s starting spots?' : 'Reveal starting positions? Everyone sees the board but nobody can act yet.') && call('admin_place');
+$('aStart').onclick = () => confirm(game.status === 'pregame' ? 'Start the REAL game from these positions?' : 'Start the REAL game? Everyone gets a random tile.') && call('admin_start', { p_test: false });
 $('aTest').onclick = () => confirm('Start a TEST run? Everyone registered gets placed; the feed is wiped. End it with "End test".') && call('admin_start', { p_test: true });
 $('aBots').onclick = () => call('admin_add_bots', { n: 3 });
 $('aEndTest').onclick = () => confirm('End the test? Bots are deleted, the feed is wiped, and it goes back to the lobby.') && (actingAs = '', call('admin_end_test'));
