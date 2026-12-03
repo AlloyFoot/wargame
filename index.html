@@ -45,6 +45,17 @@
   #modal { position:fixed; inset:0; background:#000a; display:flex; align-items:center; justify-content:center; z-index:50; }
   #modal > div { background:var(--panel); border:2px solid var(--accent); border-radius:16px; padding:28px; max-width:420px; text-align:center; font-size:22px; display:grid; gap:18px; }
   .votebtn.on { background:var(--accent); color:#000; }
+  .tabs { display:flex; gap:6px; margin-bottom:12px; } .tabs button { flex:1; } .tabs button.on { background:var(--accent); color:#000; }
+  #side.chatmode > .panel:not(#chatTab) { display:none !important; }
+  #side:not(.chatmode) #chatTab { display:none; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--red); margin-left:4px; vertical-align:middle; }
+  #chatList { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; } #chatList button.on { outline:2px solid var(--accent); }
+  #msgs { height:340px; overflow:auto; display:flex; flex-direction:column; gap:6px; background:#0e1c15; border-radius:8px; padding:8px; font-size:14px; }
+  #msgs .sys { color:#8aa; font-style:italic; font-size:12px; text-align:center; }
+  #msgs .mine { align-self:flex-end; background:#3b6e53; } #msgs .m { padding:6px 10px; border-radius:10px; max-width:85%; background:#26402f; word-wrap:break-word; }
+  #msgs .m b { font-size:12px; color:var(--accent); display:block; }
+  #newGroup label { display:inline-flex; gap:4px; align-items:center; margin:2px 8px 2px 0; }
+  #newGroup input[type=checkbox] { width:auto; }
   select { font:inherit; padding:6px; border-radius:8px; background:#0e1c15; color:var(--text); border:1px solid #456; }
 </style>
 </head>
@@ -75,7 +86,8 @@
 <div id="app" class="hidden">
   <div id="testBanner" class="hidden">🧪 TEST RUN: nothing here counts</div>
   <div><div id="board"></div></div>
-  <div>
+  <div id="side">
+    <div class="tabs"><button id="tabGame" class="on">🗺️ Game</button><button id="tabChat">💬 Chat <span id="chatDot"></span></button></div>
     <div class="panel">
       <div class="row" style="justify-content:space-between">
         <b id="meName"></b><button id="logout">Log out</button>
@@ -83,7 +95,7 @@
       <div class="stats" style="margin-top:8px">
         <span id="meHp"></span><span>⚡ <b id="meAp"></b> AP</span><span>🎯 <b id="meRange"></b></span>
       </div>
-      <small id="status"></small>
+      <small id="status"></small><br><small id="juryInfo"></small>
     </div>
 
     <div class="panel" id="actions">
@@ -108,6 +120,23 @@
         With 1 juror, their pick gets +1 AP. With 2+ jurors, anyone with 2+ votes gets +1 AP.</small>
       <div class="row" id="voteList" style="margin-top:8px"></div>
       <small id="myVote"></small>
+    </div>
+
+    <div class="panel" id="chatTab">
+      <div id="chatList"></div>
+      <button id="newGroupBtn" class="gold">＋ New group</button>
+      <div id="newGroup" class="hidden" style="margin-top:8px">
+        <input id="ngName" placeholder="Group name (e.g. Totally Real Alliance)" maxlength="40">
+        <div id="ngPeople" style="margin:8px 0"></div>
+        <button id="ngCreate">Create</button> <button id="ngCancel">Cancel</button>
+      </div>
+      <div id="chatView" class="hidden" style="margin-top:10px">
+        <div class="row" style="justify-content:space-between"><b id="chatName"></b>
+          <span class="row" id="groupTools"><select id="addWho"></select><button id="addBtn">Add</button><button id="leaveBtn" class="danger">Leave</button></span></div>
+        <small id="chatMembers"></small>
+        <div id="msgs" style="margin-top:6px"></div>
+        <div class="row" style="margin-top:6px;flex-wrap:nowrap"><input id="msgIn" maxlength="500" placeholder="Message…"><button id="sendBtn">Send</button></div>
+      </div>
     </div>
 
     <div class="panel"><h3>📜 Feed</h3><div id="feed"></div></div>
@@ -196,6 +225,11 @@ async function load() {
   game = g.data; players = pp.data || []; me = m.data;
   myVote = (v.data || []).find(x => x.day === game?.day);
   render(ev.data || []);
+  loadChats();
+  sb.rpc('jury_status').then(({ data }) => {
+    const j = data?.[0] ?? data;
+    $('juryInfo').textContent = game?.status === 'active' && j?.jurors ? `⚖️ Jury: ${j.jurors} juror${j.jurors > 1 ? 's' : ''} · ${j.voted} voted today` : '';
+  });
   if (me?.is_admin) { $('admin').classList.remove('hidden'); fillBots(); }
   popups(ev.data || []);
 }
@@ -326,6 +360,84 @@ $('giveBtn').onclick = () => {
 $('revBtn').onclick = () => confirm(`Spend 6 AP to revive ${selected.name}?`) && act('revive', { t: selected.id });
 $('upBtn').onclick = () => confirm('Spend 2 AP for +1 range?') && act('upgrade');
 
+// ---------- chat ----------
+let chats = [], openChat = null;
+const readKey = c => `gw_read_${me?.id}_${c}`;
+$('tabGame').onclick = () => { $('side').classList.remove('chatmode'); $('tabGame').classList.add('on'); $('tabChat').classList.remove('on'); };
+$('tabChat').onclick = () => { $('side').classList.add('chatmode'); $('tabChat').classList.add('on'); $('tabGame').classList.remove('on'); loadChats(); };
+const unread = c => c.last_id && c.last_id > (parseInt(localStorage.getItem(readKey(c.id))) || 0);
+
+async function loadChats() {
+  if (!me) return;
+  const { data } = await sb.rpc('my_chats'); chats = data || [];
+  if (openChat && !chats.some(c => c.id === openChat)) openChat = null;
+  $('chatDot').innerHTML = chats.some(c => unread(c) && c.id !== openChat) ? '<span class="dot"></span>' : '';
+  $('chatList').innerHTML = '';
+  chats.forEach(c => {
+    const b = document.createElement('button'); b.className = c.id === openChat ? 'on' : '';
+    b.innerHTML = esc(c.name) + (unread(c) && c.id !== openChat ? '<span class="dot"></span>' : '');
+    b.onclick = () => { openChat = c.id; loadChats(); };
+    $('chatList').appendChild(b);
+  });
+  $('chatView').classList.toggle('hidden', !openChat);
+  if (openChat && $('side').classList.contains('chatmode')) loadMessages();
+}
+
+async function loadMessages() {
+  const c = chats.find(x => x.id === openChat); if (!c) return;
+  $('chatName').textContent = c.name;
+  $('chatMembers').textContent = c.kind === 'group' ? 'Members: ' + (c.members || '') : c.kind === 'jury' ? 'Only eliminated players can see this.' : 'Everyone can see this.';
+  $('groupTools').classList.toggle('hidden', c.kind !== 'group');
+  if (c.kind === 'group') {
+    const inIt = (c.members || '').split(', ');
+    const prev = $('addWho').value;
+    $('addWho').innerHTML = '<option value="">Add player…</option>' + players.filter(p => !p.is_bot && !inIt.includes(p.name)).map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+    $('addWho').value = prev;
+  }
+  const { data } = await sb.from('messages').select('*').eq('chat_id', openChat).order('id', { ascending: false }).limit(150);
+  const list = (data || []).reverse(), box = $('msgs');
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  box.innerHTML = list.map(m => {
+    if (!m.sender) return `<div class="sys">${esc(m.body)}</div>`;
+    const who = players.find(p => p.id === m.sender);
+    return `<div class="m ${m.sender === me.id ? 'mine' : ''}"><b>${who ? esc(who.name) : '?'}</b>${esc(m.body)}</div>`;
+  }).join('');
+  if (atBottom) box.scrollTop = box.scrollHeight;
+  if (list.length) localStorage.setItem(readKey(openChat), list[list.length - 1].id);
+}
+
+async function send() {
+  const body = $('msgIn').value.trim(); if (!body || !openChat) return;
+  $('msgIn').value = '';
+  const { error } = await sb.rpc('chat_send', { c: openChat, p_body: body });
+  if (error) toast('❌ ' + error.message);
+  await loadMessages(); $('msgs').scrollTop = $('msgs').scrollHeight;
+}
+$('sendBtn').onclick = send;
+$('msgIn').onkeydown = e => { if (e.key === 'Enter') send(); };
+$('addBtn').onclick = async () => {
+  const p = $('addWho').value; if (!p) return;
+  const { error } = await sb.rpc('chat_add', { c: openChat, p }); if (error) toast('❌ ' + error.message); loadChats();
+};
+$('leaveBtn').onclick = async () => {
+  if (!confirm('Leave this group? You will not see its messages any more.')) return;
+  const { error } = await sb.rpc('chat_leave', { c: openChat }); if (error) toast('❌ ' + error.message);
+  openChat = null; loadChats();
+};
+$('newGroupBtn').onclick = () => {
+  $('newGroup').classList.remove('hidden');
+  $('ngPeople').innerHTML = players.filter(p => p.id !== me.id && !p.is_bot)
+    .map(p => `<label><input type="checkbox" value="${p.id}">${esc(p.name)}</label>`).join('');
+};
+$('ngCancel').onclick = () => $('newGroup').classList.add('hidden');
+$('ngCreate').onclick = async () => {
+  const name = $('ngName').value.trim(); if (!name) return toast('Give the group a name');
+  const ids = [...$('ngPeople').querySelectorAll('input:checked')].map(i => i.value);
+  const { data, error } = await sb.rpc('chat_create', { p_name: name, p_members: ids });
+  if (error) return toast('❌ ' + error.message);
+  $('newGroup').classList.add('hidden'); $('ngName').value = ''; openChat = data; loadChats();
+};
+
 // ---------- admin ----------
 $('aStart').onclick = () => confirm('Start the REAL game? Everyone gets a random tile.') && call('admin_start', { p_test: false });
 $('aTest').onclick = () => confirm('Start a TEST run? Everyone registered gets placed; the feed is wiped. End it with "End test".') && call('admin_start', { p_test: true });
@@ -354,7 +466,7 @@ async function loadAdmin() {
 async function start() {
   $('auth').classList.add('hidden'); $('app').classList.remove('hidden');
   await load();
-  setInterval(() => { if (!document.querySelector('#aTable input:focus')) load(); }, 5000);
+  setInterval(() => { if (!document.querySelector('#aTable input:focus, #ngName:focus')) load(); }, 5000);
 }
 sb.auth.getSession().then(({ data }) => { if (data.session) start(); });
 </script>

@@ -423,11 +423,126 @@ begin
   return query select * from players order by name;
 end $$;
 
+-- ---------- jury status (public) -------------------------------------
+-- How many jurors there are and how many have voted today. Not who for.
+create or replace function jury_status(out jurors int, out voted int)
+language plpgsql security definer set search_path = public as $$
+begin
+  select count(*) into jurors from players where not alive and x is not null;
+  select count(*) into voted from votes v join game g on g.id = 1 and v.day = g.day;
+end $$;
+
+-- ---------- chats ----------------------------------------------------
+-- 'all'   = everyone
+-- 'jury'  = only eliminated players
+-- 'group' = invite-only (alliances, real or fake)
+create table if not exists chats (
+  id         bigserial primary key,
+  kind       text not null default 'group' check (kind in ('all','jury','group')),
+  name       text not null check (char_length(name) between 1 and 40),
+  created_by uuid references players(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create table if not exists chat_members (
+  chat_id   bigint not null references chats(id) on delete cascade,
+  player_id uuid   not null references players(id) on delete cascade,
+  primary key (chat_id, player_id)
+);
+create table if not exists messages (
+  id      bigserial primary key,
+  chat_id bigint not null references chats(id) on delete cascade,
+  sender  uuid references players(id) on delete set null,
+  body    text not null check (char_length(body) between 1 and 500),
+  ts      timestamptz not null default now()
+);
+create index if not exists messages_chat on messages(chat_id, id);
+insert into chats(kind, name) select 'all', '📢 Everyone' where not exists (select 1 from chats where kind = 'all');
+insert into chats(kind, name) select 'jury', '⚖️ Jury' where not exists (select 1 from chats where kind = 'jury');
+
+create or replace function can_see_chat(c bigint)
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from chats where id = c and (
+       kind = 'all'
+    or (kind = 'jury'  and exists (select 1 from players where id = auth.uid() and not alive and x is not null))
+    or (kind = 'group' and exists (select 1 from chat_members where chat_id = c and player_id = auth.uid()))))
+$$;
+
+alter table chats        enable row level security;
+alter table chat_members enable row level security;
+alter table messages     enable row level security;
+revoke all on chats, chat_members, messages from anon, authenticated;
+grant select on chats, chat_members, messages to authenticated;
+drop policy if exists chats_read on chats;
+create policy chats_read on chats for select to authenticated using (can_see_chat(id));
+drop policy if exists members_read on chat_members;
+create policy members_read on chat_members for select to authenticated using (can_see_chat(chat_id));
+drop policy if exists messages_read on messages;
+create policy messages_read on messages for select to authenticated using (can_see_chat(chat_id));
+
+create or replace function chat_create(p_name text, p_members uuid[])
+returns bigint language plpgsql security definer set search_path = public as $$
+declare c bigint;
+begin
+  if not exists (select 1 from players where id = auth.uid()) then raise exception 'You are not registered'; end if;
+  insert into chats(kind, name, created_by) values ('group', trim(p_name), auth.uid()) returning id into c;
+  insert into chat_members(chat_id, player_id)
+    select c, id from players where id = auth.uid() or id = any(p_members)
+  on conflict do nothing;
+  return c;
+end $$;
+
+create or replace function chat_add(c bigint, p uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare who text; whom text;
+begin
+  if not exists (select 1 from chat_members m join chats ch on ch.id = m.chat_id
+                 where m.chat_id = c and m.player_id = auth.uid() and ch.kind = 'group') then
+    raise exception 'You are not in that group';
+  end if;
+  select name into whom from players where id = p;
+  if whom is null then raise exception 'No such player'; end if;
+  insert into chat_members(chat_id, player_id) values (c, p) on conflict do nothing;
+  select name into who from players where id = auth.uid();
+  insert into messages(chat_id, sender, body) values (c, null, format('%s added %s', who, whom));
+end $$;
+
+create or replace function chat_leave(c bigint)
+returns void language plpgsql security definer set search_path = public as $$
+declare who text;
+begin
+  select name into who from players where id = auth.uid();
+  delete from chat_members where chat_id = c and player_id = auth.uid();
+  if not found then raise exception 'You are not in that group'; end if;
+  insert into messages(chat_id, sender, body) values (c, null, format('%s left the group', who));
+  delete from chats where id = c and kind = 'group' and not exists (select 1 from chat_members where chat_id = c);
+end $$;
+
+create or replace function chat_send(c bigint, p_body text)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not can_see_chat(c) then raise exception 'You are not in that chat'; end if;
+  if trim(p_body) = '' then return; end if;
+  insert into messages(chat_id, sender, body) values (c, auth.uid(), left(trim(p_body), 500));
+end $$;
+
+-- Chats you can see, with member names and newest message id (for unread dots).
+create or replace function my_chats()
+returns table(id bigint, kind text, name text, members text, last_id bigint)
+language sql stable security definer set search_path = public as $$
+  select c.id, c.kind, c.name,
+         (select string_agg(p.name, ', ' order by p.name) from chat_members m join players p on p.id = m.player_id where m.chat_id = c.id),
+         (select max(ms.id) from messages ms where ms.chat_id = c.id)
+  from chats c where can_see_chat(c.id)
+  order by case c.kind when 'all' then 0 when 'jury' then 1 else 2 end, c.id
+$$;
+
 -- ---------- permissions ----------------------------------------------
 revoke execute on all functions in schema public from public, anon, authenticated;
 grant execute on function register(text,text), act_move(text), act_attack(uuid), act_give(uuid,int),
   act_upgrade(), act_revive(uuid), jury_vote(uuid), admin_start(boolean), admin_tick(), admin_reopen(),
   admin_add_bots(int), admin_act(uuid,text,uuid,text,int), admin_end_test(),
+  jury_status(), chat_create(text,uuid[]), chat_add(bigint,uuid), chat_leave(bigint),
+  chat_send(bigint,text), my_chats(), can_see_chat(bigint),
   admin_set(uuid,int,int,int,int,int,boolean), admin_list(), in_range(int,int,int,int,int)
   to authenticated;
 
