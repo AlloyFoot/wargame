@@ -12,7 +12,7 @@ create table if not exists game (
   size      int  not null default 11,
   start_ap  int  not null default 2,
   day       int  not null default 0,
-  last_tick date,
+  last_tick date,   -- (old, unused)
   winner    uuid
 );
 insert into game (id) values (1) on conflict do nothing;
@@ -49,6 +49,7 @@ create table if not exists events (
 -- columns added after the first version (safe to re-run)
 alter table game    add column if not exists test   boolean not null default false;
 alter table game    add column if not exists max_range int not null default 4;
+alter table game    add column if not exists last_slot timestamp;  -- last payout time paid (NY time)
 alter table game drop constraint if exists game_status_check;
 alter table game add constraint game_status_check check (status in ('lobby','pregame','active','ended'));
 alter table players add column if not exists is_bot boolean not null default false;
@@ -277,29 +278,48 @@ begin
 end $$;
 
 -- ---------- daily tick (4 PM Eastern) --------------------------------
+-- Payout times (New York time). 07:25 = +1 AP. 16:00 = +1 AP and the jury vote closes.
+-- Most recent payout time at or before t.
+create or replace function _last_slot(t timestamp)
+returns timestamp language sql immutable as $$
+  select max(x) from unnest(array[
+    t::date - 1 + time '16:00', t::date + time '07:25', t::date + time '16:00']) x
+  where x <= t
+$$;
+
 create or replace function daily_tick(force boolean default false)
 returns void language plpgsql security definer set search_path = public as $$
 declare g game; et timestamp := now() at time zone 'America/New_York';
-        jurors int; need int; r record;
+        slot timestamp := _last_slot(et); evening boolean; jurors int; need int; r record;
 begin
   select * into g from game where id = 1 for update;
   if g.status <> 'active' then return; end if;
-  if not force and (et::time < '16:00' or g.last_tick = et::date) then return; end if;
-
-  select count(*) into jurors from players where not alive;
-  need := case when jurors < 2 then 1 else 2 end;
-  for r in
-    select v.target, pl.name from votes v join players pl on pl.id = v.target
-    where v.day = g.day and pl.alive
-    group by v.target, pl.name having count(*) >= need
-  loop
-    update players set ap = ap + 1 where id = r.target;
-    perform _log('jury', format('⚖️ The jury awarded %s an extra AP', r.name));
-  end loop;
+  if not force then
+    if g.last_slot is null then   -- first run after upgrading: just remember where we are
+      update game set last_slot = slot where id = 1; return;
+    end if;
+    if slot <= g.last_slot then return; end if;   -- already paid this one
+  end if;
+  evening := force or slot::time = '16:00';
 
   update players set ap = ap + 1 where alive;
-  update game set day = day + 1, last_tick = et::date where id = 1;
-  perform _log('tick', format('☀️ Day %s: everyone alive got +1 AP', g.day + 1));
+  if evening then
+    select count(*) into jurors from players where not alive and x is not null;
+    need := case when jurors < 2 then 1 else 2 end;
+    for r in
+      select v.target, pl.name from votes v join players pl on pl.id = v.target
+      where v.day = g.day and pl.alive
+      group by v.target, pl.name having count(*) >= need
+    loop
+      update players set ap = ap + 1 where id = r.target;
+      perform _log('jury', format('⚖️ The jury awarded %s an extra AP', r.name));
+    end loop;
+    update game set day = day + 1 where id = 1;
+    perform _log('tick', format('☀️ 4 PM, Day %s: everyone alive got +1 AP', g.day + 1));
+  else
+    perform _log('tick', '🌅 7:25 AM: everyone alive got +1 AP');
+  end if;
+  if not force then update game set last_slot = slot where id = 1; end if;
 end $$;
 
 -- ---------- admin -----------------------------------------------------
@@ -351,7 +371,7 @@ begin
   if p_test then delete from events where true; end if;
   update game set status = 'active', day = 1, winner = null, test = p_test,
     -- if started before 4 PM, today's 4 PM payout still happens
-    last_tick = case when et::time < '16:00' then et::date - 1 else et::date end
+    last_slot = _last_slot(et)   -- the next payout time pays out
   where id = 1;
   perform _log('start', case when p_test then '🧪 TEST RUN started. Nothing here counts.'
                                 else '🚩 The game has started!' end);
@@ -594,7 +614,7 @@ grant execute on function register(text,text), act_move(text), act_attack(uuid),
 -- ---------- scheduler: checks hourly, pays out once after 4 PM ET ----
 create extension if not exists pg_cron;
 select cron.unschedule('daily-tick') where exists (select 1 from cron.job where jobname = 'daily-tick');
-select cron.schedule('daily-tick', '0 * * * *', 'select public.daily_tick(false)');
+select cron.schedule('daily-tick', '*/5 * * * *', 'select public.daily_tick(false)');  -- checks every 5 min
 
 -- tell the API to pick up new/changed functions right away
 notify pgrst, 'reload schema';

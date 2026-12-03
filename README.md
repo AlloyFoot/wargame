@@ -1,6 +1,6 @@
 # Grid Wars
 
-A daily-AP grid battle game for a small group. 11×11 board, 3 HP, 2 starting AP, +1 AP every day at 4 PM Eastern.
+A daily-AP grid battle game for a small group. 11×11 board, 3 HP, 2 starting AP, +1 AP twice a day, at 7:25 AM and 4 PM Eastern.
 
 - `index.html`: the whole website (host it on GitHub Pages)
 - `supabase/schema.sql`: the database and all the game rules (runs on Supabase, free)
@@ -38,11 +38,11 @@ A daily-AP grid battle game for a small group. 11×11 board, 3 HP, 2 starting AP
 - **What players see:** HP, position and range are public. AP is visible only to its owner. Attacks are anonymous, but deaths announce the killer.
 - **Revived players:** come back with 1 HP, 0 AP and their old range, on a free tile next to the reviver.
 - **Jury:** dead players vote for one living player each day and can change the vote until 4 PM. With 1 juror, their pick gets +1 AP. With 2 or more jurors, anyone with 2 or more votes gets +1 AP.
-- **Daily payout:** the server checks every hour and pays out once a day after 4 PM ET, with daylight saving handled automatically. If you start before 4 PM, that day's payout still happens.
+- **Payouts:** 7:25 AM ET (+1 AP) and 4 PM ET (+1 AP, and jury votes are counted). The server checks every 5 minutes, and daylight saving is handled automatically. The first payout after you start the game is the next one on the clock.
 - **Winning:** the last player alive wins.
 
 ## Admin panel
-- **Force 4 PM tick:** runs the payout immediately, in case the scheduler is ever late.
+- **Force payout:** runs the payout immediately, in case the scheduler is ever late.
 - **Edit a player:** change their HP, AP, range, position or alive status. Every edit posts a public "Admin edited X" notice so nothing is secret.
 - **Back to lobby:** reopens registration. Clicking **Start game** again re-rolls the whole board.
 
