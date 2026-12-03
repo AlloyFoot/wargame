@@ -48,6 +48,7 @@ create table if not exists events (
 
 -- columns added after the first version (safe to re-run)
 alter table game    add column if not exists test   boolean not null default false;
+alter table game    add column if not exists max_range int not null default 4;
 alter table players add column if not exists is_bot boolean not null default false;
 alter table players drop constraint if exists players_id_fkey;  -- test bots have no login
 
@@ -73,7 +74,8 @@ grant select on game, players, votes, events to authenticated;
 
 -- Public view of the board: everything except AP.
 create or replace view public_players as
-  select id, name, icon, x, y, hp, range, alive, killed_by, is_admin, is_bot from players;
+  select id, name, icon, x, y, hp, case when is_bot then range end as range,
+         alive, killed_by, is_admin, is_bot from players;
 revoke all on public_players from anon;
 grant select on public_players to authenticated;
 
@@ -223,6 +225,7 @@ declare p players;
 begin
   p := _me();
   if p.ap < 2 then raise exception 'Upgrading range costs 2 AP'; end if;
+  if p.range >= (select max_range from game where id = 1) then raise exception 'You are already at max range'; end if;
   update players set ap = ap - 2, range = range + 1 where id = p.id;
   perform _log('upgrade', format('You upgraded your range to %s', p.range + 1), p.id);  -- private
 end $$;

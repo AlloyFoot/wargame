@@ -248,7 +248,7 @@ function render(events) {
     const p = at[x + ',' + y], ghosts = at['g' + x + ',' + y];
     if (p) {
       t.innerHTML = iconHtml(p.icon) + `<span class="hp">${'❤️'.repeat(p.hp)}</span>`;
-      t.title = `${p.name} — ${p.hp} HP, range ${p.range}`;
+      t.title = `${p.name} — ${p.hp} HP`;
       if (p.id === A.id) t.classList.add('me');
       t.onclick = () => select(p);
     } else if (ghosts) {
@@ -288,7 +288,9 @@ function updateButtons() {
   $('atkBtn').disabled = !(s && s.alive && s.id !== A.id && inR && ap >= 1);
   $('giveBtn').disabled = !(s && s.alive && s.id !== A.id && inR && ap >= 1);
   $('revBtn').disabled = !(s && !s.alive && inR && ap >= 6);
-  $('upBtn').disabled = ap < 2;
+  const maxed = A.range >= (game.max_range ?? 4);
+  $('upBtn').disabled = ap < 2 || maxed;
+  $('upBtn').textContent = maxed ? 'Max range' : '+1 Range (2 AP)';
 }
 
 // Time until next 4 PM in New York
