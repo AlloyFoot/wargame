@@ -142,8 +142,9 @@ begin
   if fx is null then raise exception 'Board is full'; end if;
 end $$;
 
--- A spawn tile that's spread out: never touching anyone (diagonals too), and
+-- A spawn tile that's spread out: at least 4 tiles from everyone (counting diagonals),
 -- picked at random from the tiles that are about as far from everyone as possible.
+-- If the board is too crowded for 4, it uses the farthest tiles it can find.
 create or replace function _spread_tile(out fx int, out fy int)
 language plpgsql security definer set search_path = public as $$
 declare sz int;
@@ -158,7 +159,7 @@ begin
     from free
   )
   select gx, gy into fx, fy from scored
-  where d >= greatest(2, (select max(d) from scored) - 1)
+  where d >= (select case when max(d) >= 4 then greatest(4, max(d) - 1) else max(d) end from scored)
   order by random() limit 1;
   if fx is null then select * into fx, fy from _random_free_tile(); end if;  -- board too crowded
 end $$;
@@ -355,12 +356,18 @@ end $$;
 -- Put every player on a random free tile.
 create or replace function _place_all()
 returns void language plpgsql security definer set search_path = public as $$
-declare r record; fx int; fy int;
+declare r record; fx int; fy int; tries int := 0; closest int;
 begin
-  update players set x = null, y = null, alive = false where true;  -- clear board
-  for r in select id from players order by random() loop
-    select * into fx, fy from _spread_tile();
-    update players set x = fx, y = fy, alive = true, killed_by = null where id = r.id;
+  loop  -- random placement can box itself in, so retry until everyone is 4+ apart
+    tries := tries + 1;
+    update players set x = null, y = null, alive = false where true;  -- clear board
+    for r in select id from players order by random() loop
+      select * into fx, fy from _spread_tile();
+      update players set x = fx, y = fy, alive = true, killed_by = null where id = r.id;
+    end loop;
+    select min(greatest(abs(a.x - b.x), abs(a.y - b.y))) into closest
+    from players a join players b on a.id < b.id;
+    exit when closest is null or closest >= 4 or tries >= 200;
   end loop;
 end $$;
 
