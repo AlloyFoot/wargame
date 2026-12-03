@@ -9,7 +9,7 @@
 create table if not exists game (
   id        int primary key default 1 check (id = 1),
   status    text not null default 'lobby' check (status in ('lobby','active','ended')),
-  size      int  not null default 11,
+  size      int  not null default 15,
   start_ap  int  not null default 2,
   day       int  not null default 0,
   last_tick date,   -- (old, unused)
