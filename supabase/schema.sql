@@ -142,6 +142,27 @@ begin
   if fx is null then raise exception 'Board is full'; end if;
 end $$;
 
+-- A spawn tile that's spread out: never touching anyone (diagonals too), and
+-- picked at random from the tiles that are about as far from everyone as possible.
+create or replace function _spread_tile(out fx int, out fy int)
+language plpgsql security definer set search_path = public as $$
+declare sz int;
+begin
+  select size into sz from game where id = 1;
+  with free as (
+    select gx, gy from generate_series(0, sz-1) gx cross join generate_series(0, sz-1) gy
+    where not exists (select 1 from players where alive and x = gx and y = gy)
+  ), scored as (
+    select gx, gy, coalesce((select min(greatest(abs(gx - x), abs(gy - y)))
+                             from players where alive and x is not null), 99) d
+    from free
+  )
+  select gx, gy into fx, fy from scored
+  where d >= greatest(2, (select max(d) from scored) - 1)
+  order by random() limit 1;
+  if fx is null then select * into fx, fy from _random_free_tile(); end if;  -- board too crowded
+end $$;
+
 create or replace function _check_win()
 returns void language plpgsql security definer set search_path = public as $$
 declare w players;
@@ -165,7 +186,7 @@ begin
   on conflict (id) do update set name = excluded.name, icon = excluded.icon;
   -- joining after positions are revealed: drop them on a free tile right away
   if (select status from game where id = 1) = 'pregame' then
-    update players set (x, y) = (select fx, fy from _random_free_tile()) where id = auth.uid() and x is null;
+    update players set (x, y) = (select fx, fy from _spread_tile()) where id = auth.uid() and x is null;
   end if;
   perform _log('join', format('%s joined the game', trim(p_name)));
 end $$;
@@ -338,7 +359,7 @@ declare r record; fx int; fy int;
 begin
   update players set x = null, y = null, alive = false where true;  -- clear board
   for r in select id from players order by random() loop
-    select * into fx, fy from _random_free_tile();
+    select * into fx, fy from _spread_tile();
     update players set x = fx, y = fy, alive = true, killed_by = null where id = r.id;
   end loop;
 end $$;
