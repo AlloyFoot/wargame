@@ -385,6 +385,23 @@ begin
   perform _log('admin', '🧪 Test run over. Back to the lobby.');
 end $$;
 
+-- Remove a player completely: off the board, out of chats, and their login deleted.
+create or replace function admin_remove(t uuid)
+returns void language plpgsql security definer set search_path = public, auth as $$
+declare v players;
+begin
+  perform _admin();
+  if t = auth.uid() then raise exception 'You cannot remove yourself'; end if;
+  select * into v from players where id = t for update;
+  if not found then raise exception 'No such player'; end if;
+  update players set killed_by = null where killed_by = t;
+  update game set winner = null where winner = t;
+  delete from players where id = t;
+  delete from auth.users where id = t;
+  perform _log('admin', format('🗑️ Admin removed %s from the game', v.name));
+  if (select status from game where id = 1) = 'active' then perform _check_win(); end if;
+end $$;
+
 create or replace function admin_tick()
 returns void language plpgsql security definer set search_path = public as $$
 begin perform _admin(); perform daily_tick(true); end $$;
@@ -542,7 +559,7 @@ grant execute on function register(text,text), act_move(text), act_attack(uuid),
   act_upgrade(), act_revive(uuid), jury_vote(uuid), admin_start(boolean), admin_tick(), admin_reopen(),
   admin_add_bots(int), admin_act(uuid,text,uuid,text,int), admin_end_test(),
   jury_status(), chat_create(text,uuid[]), chat_add(bigint,uuid), chat_leave(bigint),
-  chat_send(bigint,text), my_chats(), can_see_chat(bigint),
+  chat_send(bigint,text), my_chats(), can_see_chat(bigint), admin_remove(uuid),
   admin_set(uuid,int,int,int,int,int,boolean), admin_list(), in_range(int,int,int,int,int)
   to authenticated;
 
