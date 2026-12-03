@@ -32,7 +32,7 @@ A daily-AP grid battle game for a small group. 11×11 board, 3 HP, 2 starting AP
 | Attack a player in range (1 damage) | 1 AP |
 | Give AP to a player in range | 1 AP per AP given |
 | +1 range | 2 AP |
-| Revive a dead player (you must be in range of where they died) | 6 AP |
+| Revive a dead player (you must be in range of where they died) | 8 AP |
 
 - **Range:** range 2 is a 5×5 square plus the middle tile of each side of the 7×7. Each upgrade grows both shapes by 1.
 - **What players see:** HP, position and range are public. AP is visible only to its owner. Attacks are anonymous, but deaths announce the killer.

@@ -237,7 +237,7 @@ begin
   perform _log('upgrade', format('You upgraded your range to %s', p.range + 1), p.id);  -- private
 end $$;
 
--- Revive: 6 AP, reviver must be in range of the dead player's last tile.
+-- Revive: 8 AP, reviver must be in range of the dead player's last tile.
 -- Comes back with 1 HP, 0 AP, same range, on an empty tile next to the reviver.
 create or replace function act_revive(t uuid)
 returns void language plpgsql security definer set search_path = public as $$
@@ -245,7 +245,7 @@ declare p players; v players; nx int; ny int; sz int;
 begin
   p := _me(); v := _target(t);
   if v.alive then raise exception 'That player is alive'; end if;
-  if p.ap < 6 then raise exception 'Reviving costs 6 AP'; end if;
+  if p.ap < 8 then raise exception 'Reviving costs 8 AP'; end if;
   if not in_range(p.x, p.y, v.x, v.y, p.range) then
     raise exception 'You must be in range of where they died';
   end if;
@@ -257,7 +257,7 @@ begin
     and not exists (select 1 from players where alive and x = gx and y = gy)
   order by random() limit 1;
   if nx is null then select fx, fy into nx, ny from _random_free_tile(); end if;
-  update players set ap = ap - 6 where id = p.id;
+  update players set ap = ap - 8 where id = p.id;
   update players set alive = true, hp = 1, ap = 0, killed_by = null, x = nx, y = ny where id = v.id;
   perform _log('revive', format('✨ %s revived %s', p.name, v.name));
   perform _log('revived', format('✨ %s brought you back with 1 HP!', p.name), v.id);
