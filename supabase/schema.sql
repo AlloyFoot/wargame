@@ -142,6 +142,13 @@ begin
   if fx is null then raise exception 'Board is full'; end if;
 end $$;
 
+-- Spawn tiles: not the outer edge, and not the 3x3 area just inside each corner.
+create or replace function _spawnable(x int, y int, sz int)
+returns boolean language sql immutable as $$
+  select x between 1 and sz - 2 and y between 1 and sz - 2
+     and not ((x <= 3 or x >= sz - 4) and (y <= 3 or y >= sz - 4))
+$$;
+
 -- A random spawn tile at least 2 tiles from everyone (counting diagonals), so nobody starts touching.
 -- Never on the outer edge. If the board is too crowded for 2, it uses the farthest tiles it can find.
 create or replace function _spread_tile(out fx int, out fy int)
@@ -150,8 +157,8 @@ declare sz int;
 begin
   select size into sz from game where id = 1;
   with free as (
-    select gx, gy from generate_series(1, sz-2) gx cross join generate_series(1, sz-2) gy  -- no edge tiles
-    where not exists (select 1 from players where alive and x = gx and y = gy)
+    select gx, gy from generate_series(1, sz-2) gx cross join generate_series(1, sz-2) gy
+    where _spawnable(gx, gy, sz) and not exists (select 1 from players where alive and x = gx and y = gy)
   ), scored as (
     select gx, gy, coalesce((select min(greatest(abs(gx - x), abs(gy - y)))
                              from players where alive and x is not null), 99) d
@@ -357,27 +364,32 @@ end $$;
 -- (2+ tiles apart, not on the edge) and keeps the most balanced one: where every
 -- player's nearest neighbour is about as far away, and everyone has about the
 -- same number of players within striking distance (4 tiles), with nobody squeezed in close,
--- and players spread over the whole map (no big empty areas).
+-- and players spread over the whole map (no big empty areas). Nobody spawns in a corner,
+-- and nobody is boxed in (players within 3 tiles on 3 or 4 of their sides).
 create or replace function _place_all()
 returns void language plpgsql security definer set search_path = public as $$
 declare n int; sz int; t int; i int; j int; k int; cx int; cy int; ok boolean;
         xs int[]; ys int[]; bxs int[]; bys int[];
         d float; nn float; s_nn float; s_nn2 float; cnt int; s_c float; s_c2 float;
         score float; best float := 'infinity'; r record; fx int; fy int; mn float;
-        gx int; gy int; gap float; worst_gap float;
+        gx int; gy int; gap float; worst_gap float; sides int; boxed int;
 begin
   select count(*) into n from players;
   select size into sz from game where id = 1;
   if n = 0 then return; end if;
 
-  for t in 1..300 loop
+  t := 0;
+  loop
+    t := t + 1;
+    -- 300 layouts, or up to 1500 if we still haven't found one with nobody boxed in
+    exit when (t > 300 and best < 100) or t > 1500;
     xs := '{}'; ys := '{}';
     for i in 1..n loop
       ok := false;
       for k in 1..300 loop
         cx := 1 + floor(random() * (sz - 2))::int;
         cy := 1 + floor(random() * (sz - 2))::int;
-        ok := true;
+        ok := _spawnable(cx, cy, sz);
         for j in 1..i-1 loop
           if greatest(abs(xs[j] - cx), abs(ys[j] - cy)) < 2 then ok := false; exit; end if;
         end loop;
@@ -389,17 +401,25 @@ begin
     continue when coalesce(array_length(xs, 1), 0) < n;
 
     -- how uneven is it? (spread of nearest-neighbour distance + spread of nearby-enemy count)
-    s_nn := 0; s_nn2 := 0; s_c := 0; s_c2 := 0; mn := 'infinity';
+    s_nn := 0; s_nn2 := 0; s_c := 0; s_c2 := 0; mn := 'infinity'; boxed := 0;
     for i in 1..n loop
-      nn := 'infinity'; cnt := 0;
+      nn := 'infinity'; cnt := 0; sides := 0;
       for j in 1..n loop
         continue when i = j;
+        -- which sides (bit 1=E 2=W 4=S 8=N) have someone within 3 tiles?
+        if greatest(abs(xs[j]-xs[i]), abs(ys[j]-ys[i])) <= 3 then
+          if xs[j]-xs[i] >=  abs(ys[j]-ys[i]) then sides := sides | 1; end if;
+          if xs[i]-xs[j] >=  abs(ys[j]-ys[i]) then sides := sides | 2; end if;
+          if ys[j]-ys[i] >=  abs(xs[j]-xs[i]) then sides := sides | 4; end if;
+          if ys[i]-ys[j] >=  abs(xs[j]-xs[i]) then sides := sides | 8; end if;
+        end if;
         d := sqrt((xs[i]-xs[j])^2 + (ys[i]-ys[j])^2);
         if d < nn then nn := d; end if;
         if greatest(abs(xs[i]-xs[j]), abs(ys[i]-ys[j])) <= 4 then cnt := cnt + 1; end if;
       end loop;
       if n = 1 then nn := 0; end if;
       if nn < mn then mn := nn; end if;
+      if (sides & 1) + (sides >> 1 & 1) + (sides >> 2 & 1) + (sides >> 3 & 1) >= 3 then boxed := boxed + 1; end if;
       s_nn := s_nn + nn; s_nn2 := s_nn2 + nn*nn; s_c := s_c + cnt; s_c2 := s_c2 + cnt*cnt;
     end loop;
     -- biggest empty area: the spot on the map that's farthest from every player
@@ -420,7 +440,7 @@ begin
     end loop;
 
     -- lower is better: even gaps, even crowding, nobody squeezed in, and no big empty areas
-    score := 1.5 * worst_gap + sqrt(greatest(s_nn2/n - (s_nn/n)^2, 0)) + sqrt(greatest(s_c2/n - (s_c/n)^2, 0)) - 0.6 * mn;
+    score := 100 * boxed + 1.5 * worst_gap + sqrt(greatest(s_nn2/n - (s_nn/n)^2, 0)) + sqrt(greatest(s_c2/n - (s_c/n)^2, 0)) - 0.6 * mn;
     if score < best then best := score; bxs := xs; bys := ys; end if;
   end loop;
 
