@@ -356,13 +356,15 @@ end $$;
 -- Place everyone fairly. Makes 300 random layouts that follow the spawn rules
 -- (2+ tiles apart, not on the edge) and keeps the most balanced one: where every
 -- player's nearest neighbour is about as far away, and everyone has about the
--- same number of players within striking distance (4 tiles), with nobody squeezed in close.
+-- same number of players within striking distance (4 tiles), with nobody squeezed in close,
+-- and players spread over the whole map (no big empty areas).
 create or replace function _place_all()
 returns void language plpgsql security definer set search_path = public as $$
 declare n int; sz int; t int; i int; j int; k int; cx int; cy int; ok boolean;
         xs int[]; ys int[]; bxs int[]; bys int[];
         d float; nn float; s_nn float; s_nn2 float; cnt int; s_c float; s_c2 float;
         score float; best float := 'infinity'; r record; fx int; fy int; mn float;
+        gx int; gy int; gap float; worst_gap float;
 begin
   select count(*) into n from players;
   select size into sz from game where id = 1;
@@ -400,8 +402,25 @@ begin
       if nn < mn then mn := nn; end if;
       s_nn := s_nn + nn; s_nn2 := s_nn2 + nn*nn; s_c := s_c + cnt; s_c2 := s_c2 + cnt*cnt;
     end loop;
-    -- lower is better: even gaps, even crowding, and nobody squeezed in too close
-    score := sqrt(greatest(s_nn2/n - (s_nn/n)^2, 0)) + sqrt(greatest(s_c2/n - (s_c/n)^2, 0)) - 0.6 * mn;
+    -- biggest empty area: the spot on the map that's farthest from every player
+    worst_gap := 0;
+    gx := 0;
+    while gx <= sz - 1 loop
+      gy := 0;
+      while gy <= sz - 1 loop
+        gap := 'infinity';
+        for j in 1..n loop
+          d := sqrt((xs[j]-gx)^2 + (ys[j]-gy)^2);
+          if d < gap then gap := d; end if;
+        end loop;
+        if gap > worst_gap then worst_gap := gap; end if;
+        gy := gy + 2;
+      end loop;
+      gx := gx + 2;
+    end loop;
+
+    -- lower is better: even gaps, even crowding, nobody squeezed in, and no big empty areas
+    score := 1.5 * worst_gap + sqrt(greatest(s_nn2/n - (s_nn/n)^2, 0)) + sqrt(greatest(s_c2/n - (s_c/n)^2, 0)) - 0.6 * mn;
     if score < best then best := score; bxs := xs; bys := ys; end if;
   end loop;
 
