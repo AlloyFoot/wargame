@@ -155,7 +155,7 @@
       <div class="row" style="margin-bottom:8px">Playing as <select id="actAs"><option value="">Me</option></select></div>
       <div class="row" style="margin-bottom:8px"><button id="aTest" class="gold">🧪 Start test run</button><button id="aBots">🤖 Add 3 bots</button><button id="aEndTest" class="danger">End test</button></div>
       <div class="row"><button id="aPlace">📍 Reveal positions</button><button id="aStart">Start game</button><button id="aTick">Force payout (4 PM type)</button><button id="aReopen" class="danger">Back to lobby</button></div>
-      <div class="row" style="margin-top:8px"><select id="aRemoveWho"></select><button id="aRename">✏️ Change display name</button><button id="aRemove" class="danger">🗑️ Remove player</button></div>
+      <div class="row" style="margin-top:8px"><select id="aRemoveWho"></select><button id="aRename">✏️ Change display name</button><button id="aRestore">↩️ Restore username</button><button id="aRemove" class="danger">🗑️ Remove player</button></div>
       <div class="row" style="margin-top:8px"><button id="aReveal" class="gold">👁️ Reveal all stats (everyone is notified)</button><button id="aHide" class="hidden">Hide</button></div>
       <div style="overflow-x:auto"><table id="aTable" style="margin-top:8px"></table></div>
     </div>
@@ -271,6 +271,11 @@ function fillRemove() {
     .map(p => `<option value="${p.id}">${esc(p.name)}${p.is_bot ? ' (bot)' : ''}</option>`).join('');
   sel.value = prev;
 }
+$('aRestore').onclick = () => {
+  const p = players.find(x => x.id === $('aRemoveWho').value);
+  if (!p) return toast('Choose a player first');
+  if (confirm(`Change ${p.name}'s display name back to the name they signed up with?`)) call('admin_restore_name', { t: p.id });
+};
 $('aRename').onclick = () => {
   const p = players.find(x => x.id === $('aRemoveWho').value);
   if (!p) return toast('Choose a player first');

@@ -53,6 +53,11 @@ alter table game    add column if not exists last_slot timestamp;  -- last payou
 alter table game drop constraint if exists game_status_check;
 alter table game add constraint game_status_check check (status in ('lobby','pregame','active','ended'));
 alter table players add column if not exists is_bot boolean not null default false;
+alter table players add column if not exists signup_name text;  -- exact name they registered with
+-- players from before this column existed: use their login (lowercase, no spaces)
+update players p set signup_name = split_part(u.email, '@', 1)
+  from auth.users u where u.id = p.id and p.signup_name is null;
+update players set signup_name = name where signup_name is null;  -- bots
 alter table players drop constraint if exists players_id_fkey;  -- test bots have no login
 
 -- ---------- privacy ---------------------------------------------------
@@ -192,7 +197,7 @@ begin
   if (select status from game where id = 1) not in ('lobby', 'pregame') then
     raise exception 'Registration is closed';
   end if;
-  insert into players(id, name, icon) values (auth.uid(), trim(p_name), p_icon)
+  insert into players(id, name, icon, signup_name) values (auth.uid(), trim(p_name), p_icon, trim(p_name))
   on conflict (id) do update set name = excluded.name, icon = excluded.icon;
   -- joining after positions are revealed: drop them on a free tile right away
   if (select status from game where id = 1) = 'pregame' then
@@ -559,10 +564,10 @@ begin
   for i in 1..least(n, 20) loop
     k := k + 1;
     if st = 'active' then select * into fx, fy from _random_free_tile(); else fx := null; fy := null; end if;
-    insert into players(id, name, icon, is_bot, x, y, ap, alive)
+    insert into players(id, name, icon, is_bot, x, y, ap, alive, signup_name)
     values (gen_random_uuid(), 'Bot ' || k,
             (array['🤖','👾','🦾','🛸','🎃','👻'])[1 + k % 6], true, fx, fy,
-            (select start_ap from game where id = 1), true);
+            (select start_ap from game where id = 1), true, 'Bot ' || k);
   end loop;
   perform _log('admin', format('🤖 Admin added %s test bot(s)', n));
 end $$;
@@ -637,6 +642,22 @@ begin
   end if;
   update players set name = nn where id = t;
   perform _log('admin', format('✏️ %s is now called %s', old, nn));
+end $$;
+
+-- Put a player's display name back to the name they signed up with.
+create or replace function admin_restore_name(t uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare old text; orig text;
+begin
+  perform _admin();
+  select name, coalesce(signup_name, name) into old, orig from players where id = t for update;
+  if old is null then raise exception 'No such player'; end if;
+  if old = orig then raise exception '% already has their original name', old; end if;
+  if exists (select 1 from players where lower(name) = lower(orig) and id <> t) then
+    raise exception 'Someone else is using the name "%" right now. Rename them first.', orig;
+  end if;
+  update players set name = orig where id = t;
+  perform _log('admin', format('↩️ %s is back to their original name: %s', old, orig));
 end $$;
 
 create or replace function admin_tick()
@@ -796,7 +817,7 @@ grant execute on function register(text,text), act_move(text), act_attack(uuid),
   act_upgrade(), act_revive(uuid), jury_vote(uuid), admin_start(boolean), admin_tick(), admin_reopen(),
   admin_add_bots(int), admin_act(uuid,text,uuid,text,int), admin_end_test(),
   jury_status(), chat_create(text,uuid[]), chat_add(bigint,uuid), chat_leave(bigint),
-  chat_send(bigint,text), my_chats(), can_see_chat(bigint), admin_remove(uuid), admin_place(), admin_rename(uuid,text),
+  chat_send(bigint,text), my_chats(), can_see_chat(bigint), admin_remove(uuid), admin_place(), admin_rename(uuid,text), admin_restore_name(uuid),
   admin_set(uuid,int,int,int,int,int,boolean), admin_list(), in_range(int,int,int,int,int)
   to authenticated;
 
