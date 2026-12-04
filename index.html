@@ -56,6 +56,13 @@
   #msgs .m b { font-size:12px; color:var(--accent); display:block; }
   #newGroup label { display:inline-flex; gap:4px; align-items:center; margin:2px 8px 2px 0; }
   #newGroup input[type=checkbox] { width:auto; }
+  #plist { display:grid; gap:4px; max-height:300px; overflow:auto; }
+  #plist .pl { display:flex; align-items:center; gap:8px; padding:4px 6px; border-radius:8px; cursor:pointer; }
+  #plist .pl:hover { background:#26402f; } #plist .pl.sel { outline:2px solid var(--accent); }
+  #plist .pl.dead { opacity:.5; }
+  #plist .pic { width:32px; height:32px; font-size:24px; display:flex; align-items:center; justify-content:center; flex:none; }
+  #plist .pic img { width:32px; height:32px; border-radius:6px; object-fit:cover; }
+  #plist .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   select { font:inherit; padding:6px; border-radius:8px; background:#0e1c15; color:var(--text); border:1px solid #456; }
 </style>
 </head>
@@ -138,6 +145,8 @@
         <div class="row" style="margin-top:6px;flex-wrap:nowrap"><input id="msgIn" maxlength="500" placeholder="Message…"><button id="sendBtn">Send</button></div>
       </div>
     </div>
+
+    <div class="panel"><h3>👥 Players <small id="pcount"></small></h3><div id="plist"></div></div>
 
     <div class="panel"><h3>📜 Feed</h3><div id="feed"></div></div>
 
@@ -331,7 +340,23 @@ function render(events) {
   const vt = players.find(p => p.id === vote);
   $('myVote').textContent = A !== me ? '' : vt ? `Your vote today: ${vt.name}` : 'No vote yet today';
   $('feed').innerHTML = events.map(e => `<div class="${e.visible_to ? 'priv' : ''}"><time>${new Date(e.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</time>${esc(e.msg)}</div>`).join('');
+  renderPlayerList();
   updateButtons();
+}
+
+function renderPlayerList() {
+  const list = [...players].sort((a, b) => (b.alive - a.alive) || a.name.localeCompare(b.name));
+  const alive = players.filter(p => p.alive).length;
+  $('pcount').textContent = game.status === 'lobby' ? `(${players.length} registered)` : `(${alive} alive / ${players.length})`;
+  $('plist').innerHTML = '';
+  list.forEach(p => {
+    const row = document.createElement('div');
+    row.className = 'pl' + (p.alive ? '' : ' dead') + (selected?.id === p.id ? ' sel' : '');
+    const status = game.status === 'lobby' ? '' : p.alive ? '❤️'.repeat(p.hp) : '💀';
+    row.innerHTML = `<span class="pic">${iconHtml(p.icon)}</span><span class="nm">${esc(p.name)}${p.id === me.id ? ' <small>(you)</small>' : ''}${p.is_bot ? ' <small>(bot)</small>' : ''}${p.is_admin ? ' <small>🛠️</small>' : ''}</span><span>${status}</span>`;
+    row.onclick = () => select(p);
+    $('plist').appendChild(row);
+  });
 }
 
 function select(p) { selected = p; $('selName').textContent = p.name + (p.alive ? '' : ' (dead)'); load(); }
