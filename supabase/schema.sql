@@ -460,6 +460,29 @@ begin
   perform _log('admin', '🧪 Test run over. Back to the lobby.');
 end $$;
 
+-- Rename a player. Their login name changes too, so they sign in with the new name
+-- (same password). The site turns a name into a login the same way: lowercase, letters/numbers only.
+create or replace function admin_rename(t uuid, new_name text)
+returns void language plpgsql security definer set search_path = public, auth as $$
+declare v players; nn text := trim(new_name);
+        em text := lower(regexp_replace(trim(new_name), '[^a-zA-Z0-9]', '', 'g')) || '@gridwars.game';
+begin
+  perform _admin();
+  if nn = '' or char_length(nn) > 24 then raise exception 'Name must be 1-24 characters'; end if;
+  if em = '@gridwars.game' then raise exception 'Name needs at least one letter or number'; end if;
+  select * into v from players where id = t for update;
+  if not found then raise exception 'No such player'; end if;
+  if exists (select 1 from players where lower(name) = lower(nn) and id <> t) then
+    raise exception 'Someone already has that name';
+  end if;
+  if exists (select 1 from auth.users where lower(email) = em and id <> t) then
+    raise exception 'That name logs in the same as another player (e.g. "Ved" and "ved."). Pick another.';
+  end if;
+  update players set name = nn where id = t;
+  update auth.users set email = em where id = t;   -- no row for test bots, which is fine
+  perform _log('admin', format('✏️ Admin renamed %s to %s', v.name, nn));
+end $$;
+
 -- Remove a player completely: off the board, out of chats, and their login deleted.
 create or replace function admin_remove(t uuid)
 returns void language plpgsql security definer set search_path = public, auth as $$
@@ -634,7 +657,7 @@ grant execute on function register(text,text), act_move(text), act_attack(uuid),
   act_upgrade(), act_revive(uuid), jury_vote(uuid), admin_start(boolean), admin_tick(), admin_reopen(),
   admin_add_bots(int), admin_act(uuid,text,uuid,text,int), admin_end_test(),
   jury_status(), chat_create(text,uuid[]), chat_add(bigint,uuid), chat_leave(bigint),
-  chat_send(bigint,text), my_chats(), can_see_chat(bigint), admin_remove(uuid), admin_place(),
+  chat_send(bigint,text), my_chats(), can_see_chat(bigint), admin_remove(uuid), admin_place(), admin_rename(uuid,text),
   admin_set(uuid,int,int,int,int,int,boolean), admin_list(), in_range(int,int,int,int,int)
   to authenticated;
 

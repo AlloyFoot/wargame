@@ -146,6 +146,7 @@
       <div class="row" style="margin-bottom:8px">Playing as <select id="actAs"><option value="">Me</option></select></div>
       <div class="row" style="margin-bottom:8px"><button id="aTest" class="gold">🧪 Start test run</button><button id="aBots">🤖 Add 3 bots</button><button id="aEndTest" class="danger">End test</button></div>
       <div class="row"><button id="aPlace">📍 Reveal positions</button><button id="aStart">Start game</button><button id="aTick">Force payout (4 PM type)</button><button id="aReopen" class="danger">Back to lobby</button></div>
+      <div class="row" style="margin-top:8px"><select id="aRenameWho"></select><input id="aNewName" maxlength="24" placeholder="New name" style="width:130px"><button id="aRename">✏️ Rename</button></div>
       <div class="row" style="margin-top:8px"><select id="aRemoveWho"></select><button id="aRemove" class="danger">🗑️ Remove player</button></div>
       <div class="row" style="margin-top:8px"><button id="aReveal" class="gold">👁️ Reveal all stats (everyone is notified)</button><button id="aHide" class="hidden">Hide</button></div>
       <div style="overflow-x:auto"><table id="aTable" style="margin-top:8px"></table></div>
@@ -231,7 +232,7 @@ async function load() {
     const j = data?.[0] ?? data;
     $('juryInfo').textContent = game?.status === 'active' && j?.jurors ? `⚖️ Jury: ${j.jurors} juror${j.jurors > 1 ? 's' : ''} · ${j.voted} voted today` : '';
   });
-  if (me?.is_admin) { $('admin').classList.remove('hidden'); fillBots(); fillRemove(); }
+  if (me?.is_admin) { $('admin').classList.remove('hidden'); fillBots(); fillRemove(); fillRename(); }
   popups(ev.data || []);
 }
 
@@ -256,6 +257,19 @@ function showNextPopup() {
 }
 $('modalOk').onclick = () => { $('modal').classList.add('hidden'); showNextPopup(); };
 
+function fillRename() {
+  const sel = $('aRenameWho'), prev = sel.value;
+  sel.innerHTML = '<option value="">Rename player…</option>' + players
+    .map(p => `<option value="${p.id}">${esc(p.name)}${p.is_bot ? ' (bot)' : ''}</option>`).join('');
+  sel.value = prev;
+}
+$('aRename').onclick = () => {
+  const id = $('aRenameWho').value, p = players.find(x => x.id === id), nn = $('aNewName').value.trim();
+  if (!p || !nn) return toast('Pick a player and type the new name');
+  if (confirm(`Rename ${p.name} to "${nn}"? They'll log in as "${nn}" from now on (same password).`)) {
+    $('aNewName').value = ''; call('admin_rename', { t: id, new_name: nn });
+  }
+};
 function fillRemove() {
   const sel = $('aRemoveWho'), prev = sel.value;
   sel.innerHTML = '<option value="">Choose player…</option>' + players.filter(p => p.id !== me.id)
@@ -481,7 +495,7 @@ async function loadAdmin() {
 async function start() {
   $('auth').classList.add('hidden'); $('app').classList.remove('hidden');
   await load();
-  setInterval(() => { if (!document.querySelector('#aTable input:focus, #ngName:focus')) load(); }, 5000);
+  setInterval(() => { if (!document.querySelector('#aTable input:focus, #ngName:focus, #aNewName:focus')) load(); }, 5000);
 }
 sb.auth.getSession().then(({ data }) => { if (data.session) start(); });
 </script>
