@@ -460,29 +460,6 @@ begin
   perform _log('admin', '🧪 Test run over. Back to the lobby.');
 end $$;
 
--- Rename a player. Their login name changes too, so they sign in with the new name
--- (same password). The site turns a name into a login the same way: lowercase, letters/numbers only.
-create or replace function admin_rename(t uuid, new_name text)
-returns void language plpgsql security definer set search_path = public, auth as $$
-declare v players; nn text := trim(new_name);
-        em text := lower(regexp_replace(trim(new_name), '[^a-zA-Z0-9]', '', 'g')) || '@gridwars.game';
-begin
-  perform _admin();
-  if nn = '' or char_length(nn) > 24 then raise exception 'Name must be 1-24 characters'; end if;
-  if em = '@gridwars.game' then raise exception 'Name needs at least one letter or number'; end if;
-  select * into v from players where id = t for update;
-  if not found then raise exception 'No such player'; end if;
-  if exists (select 1 from players where lower(name) = lower(nn) and id <> t) then
-    raise exception 'Someone already has that name';
-  end if;
-  if exists (select 1 from auth.users where lower(email) = em and id <> t) then
-    raise exception 'That name logs in the same as another player (e.g. "Ved" and "ved."). Pick another.';
-  end if;
-  update players set name = nn where id = t;
-  update auth.users set email = em where id = t;   -- no row for test bots, which is fine
-  perform _log('admin', format('✏️ Admin renamed %s to %s', v.name, nn));
-end $$;
-
 -- Remove a player completely: off the board, out of chats, and their login deleted.
 create or replace function admin_remove(t uuid)
 returns void language plpgsql security definer set search_path = public, auth as $$
@@ -498,6 +475,24 @@ begin
   delete from auth.users where id = t;
   perform _log('admin', format('🗑️ Admin removed %s from the game', v.name));
   if (select status from game where id = 1) = 'active' then perform _check_win(); end if;
+end $$;
+
+-- Change only the name shown in the game. Their login username stays the same.
+drop function if exists admin_rename(uuid, text);
+create or replace function admin_rename(t uuid, p_name text)
+returns void language plpgsql security definer set search_path = public as $$
+declare old text; nn text := trim(p_name);
+begin
+  perform _admin();
+  select name into old from players where id = t for update;
+  if old is null then raise exception 'No such player'; end if;
+  if char_length(nn) not between 1 and 24 then raise exception 'Name must be 1-24 characters'; end if;
+  if nn = old then return; end if;
+  if exists (select 1 from players where lower(name) = lower(nn) and id <> t) then
+    raise exception 'Someone already has that name';
+  end if;
+  update players set name = nn where id = t;
+  perform _log('admin', format('✏️ %s is now called %s', old, nn));
 end $$;
 
 create or replace function admin_tick()
