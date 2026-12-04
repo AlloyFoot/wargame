@@ -363,6 +363,15 @@ begin
 end $$;
 
 -- Put every player on a random free tile.
+-- Who started near whom (within 4 tiles) on the last roll, so the next roll can avoid repeats.
+create table if not exists spawn_near (
+  a uuid not null references players(id) on delete cascade,
+  b uuid not null references players(id) on delete cascade,
+  primary key (a, b)
+);
+alter table spawn_near enable row level security;   -- server-only, nobody reads it directly
+revoke all on spawn_near from anon, authenticated;
+
 -- Place everyone fairly. Makes 300 random layouts that follow the spawn rules
 -- (3+ tiles apart so no "#_#", max 2 players per row/column, no 4 players forming a
 -- rectangle, not on the edge). Players lining up in a row/column is discouraged so it looks random. and keeps the most balanced one: where every
@@ -472,11 +481,37 @@ begin
     end loop;
     return;
   end if;
-  i := 0;
-  for r in select id from players order by random() loop  -- random who-gets-which-spot
-    i := i + 1;
-    update players set x = bxs[i], y = bys[i], alive = true, killed_by = null where id = r.id;
-  end loop;
+  -- Who gets which spot: try 300 random shuffles and keep the one where the fewest
+  -- pairs of players end up near each other (within 4 tiles) again, like last roll.
+  declare ids uuid[]; best_ids uuid[]; prev text[]; rep_ int; best_rep int := 2147483647;
+  begin
+    select coalesce(array_agg(least(a, b)::text || greatest(a, b)::text), '{}') into prev from spawn_near;
+    for t in 1..300 loop
+      select array_agg(id order by random()) into ids from players;
+      rep_ := 0;
+      if array_length(prev, 1) > 0 then
+        for i in 1..n loop
+          for j in i+1..n loop
+            if greatest(abs(bxs[i]-bxs[j]), abs(bys[i]-bys[j])) <= 4
+               and least(ids[i], ids[j])::text || greatest(ids[i], ids[j])::text = any(prev) then
+              rep_ := rep_ + 1;
+            end if;
+          end loop;
+        end loop;
+      end if;
+      if rep_ < best_rep then best_rep := rep_; best_ids := ids; end if;
+      exit when best_rep = 0;
+    end loop;
+    for i in 1..n loop
+      update players set x = bxs[i], y = bys[i], alive = true, killed_by = null where id = best_ids[i];
+    end loop;
+    -- remember this roll's neighbours for next time
+    delete from spawn_near where true;
+    insert into spawn_near(a, b)
+      select least(p.id, q.id), greatest(p.id, q.id) from players p join players q on p.id < q.id
+      where greatest(abs(p.x - q.x), abs(p.y - q.y)) <= 4
+      on conflict do nothing;
+  end;
 end $$;
 
 -- Pre-game: show everyone's starting spot so people can plan alliances. No actions yet.
