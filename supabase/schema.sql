@@ -353,20 +353,70 @@ begin
 end $$;
 
 -- Put every player on a random free tile.
+-- Place everyone fairly. Makes 300 random layouts that follow the spawn rules
+-- (2+ tiles apart, not on the edge) and keeps the most balanced one: where every
+-- player's nearest neighbour is about as far away, and everyone has about the
+-- same number of players within striking distance (4 tiles), with nobody squeezed in close.
 create or replace function _place_all()
 returns void language plpgsql security definer set search_path = public as $$
-declare r record; fx int; fy int; tries int := 0; closest int;
+declare n int; sz int; t int; i int; j int; k int; cx int; cy int; ok boolean;
+        xs int[]; ys int[]; bxs int[]; bys int[];
+        d float; nn float; s_nn float; s_nn2 float; cnt int; s_c float; s_c2 float;
+        score float; best float := 'infinity'; r record; fx int; fy int; mn float;
 begin
-  loop  -- random placement can box itself in, so retry until everyone is 2+ apart
-    tries := tries + 1;
-    update players set x = null, y = null, alive = false where true;  -- clear board
+  select count(*) into n from players;
+  select size into sz from game where id = 1;
+  if n = 0 then return; end if;
+
+  for t in 1..300 loop
+    xs := '{}'; ys := '{}';
+    for i in 1..n loop
+      ok := false;
+      for k in 1..300 loop
+        cx := 1 + floor(random() * (sz - 2))::int;
+        cy := 1 + floor(random() * (sz - 2))::int;
+        ok := true;
+        for j in 1..i-1 loop
+          if greatest(abs(xs[j] - cx), abs(ys[j] - cy)) < 2 then ok := false; exit; end if;
+        end loop;
+        exit when ok;
+      end loop;
+      exit when not ok;
+      xs := xs || cx; ys := ys || cy;
+    end loop;
+    continue when coalesce(array_length(xs, 1), 0) < n;
+
+    -- how uneven is it? (spread of nearest-neighbour distance + spread of nearby-enemy count)
+    s_nn := 0; s_nn2 := 0; s_c := 0; s_c2 := 0; mn := 'infinity';
+    for i in 1..n loop
+      nn := 'infinity'; cnt := 0;
+      for j in 1..n loop
+        continue when i = j;
+        d := sqrt((xs[i]-xs[j])^2 + (ys[i]-ys[j])^2);
+        if d < nn then nn := d; end if;
+        if greatest(abs(xs[i]-xs[j]), abs(ys[i]-ys[j])) <= 4 then cnt := cnt + 1; end if;
+      end loop;
+      if n = 1 then nn := 0; end if;
+      if nn < mn then mn := nn; end if;
+      s_nn := s_nn + nn; s_nn2 := s_nn2 + nn*nn; s_c := s_c + cnt; s_c2 := s_c2 + cnt*cnt;
+    end loop;
+    -- lower is better: even gaps, even crowding, and nobody squeezed in too close
+    score := sqrt(greatest(s_nn2/n - (s_nn/n)^2, 0)) + sqrt(greatest(s_c2/n - (s_c/n)^2, 0)) - 0.6 * mn;
+    if score < best then best := score; bxs := xs; bys := ys; end if;
+  end loop;
+
+  update players set x = null, y = null, alive = false where true;  -- clear board
+  if bxs is null then   -- couldn't fit everyone 2 apart: fall back to one-by-one
     for r in select id from players order by random() loop
       select * into fx, fy from _spread_tile();
       update players set x = fx, y = fy, alive = true, killed_by = null where id = r.id;
     end loop;
-    select min(greatest(abs(a.x - b.x), abs(a.y - b.y))) into closest
-    from players a join players b on a.id < b.id;
-    exit when closest is null or closest >= 2 or tries >= 200;
+    return;
+  end if;
+  i := 0;
+  for r in select id from players order by random() loop  -- random who-gets-which-spot
+    i := i + 1;
+    update players set x = bxs[i], y = bys[i], alive = true, killed_by = null where id = r.id;
   end loop;
 end $$;
 
