@@ -364,7 +364,8 @@ end $$;
 
 -- Put every player on a random free tile.
 -- Place everyone fairly. Makes 300 random layouts that follow the spawn rules
--- (3+ tiles apart so no "#_#", max 2 players per row/column, not on the edge) and keeps the most balanced one: where every
+-- (3+ tiles apart so no "#_#", max 2 players per row/column, no 4 players forming a
+-- rectangle, not on the edge). Players lining up in a row/column is discouraged so it looks random. and keeps the most balanced one: where every
 -- player's nearest neighbour is about as far away, and everyone has about the
 -- same number of players within striking distance (4 tiles), with nobody squeezed in close,
 -- and players spread over the whole map (no big empty areas). Nobody spawns in a corner,
@@ -375,7 +376,7 @@ declare n int; sz int; t int; i int; j int; k int; cx int; cy int; ok boolean;
         xs int[]; ys int[]; bxs int[]; bys int[];
         d float; nn float; s_nn float; s_nn2 float; cnt int; s_c float; s_c2 float;
         score float; best float := 'infinity'; r record; fx int; fy int; mn float;
-        gx int; gy int; gap float; worst_gap float; sides int; boxed int;
+        gx int; gy int; gap float; worst_gap float; sides int; boxed int; lined int;
 begin
   select count(*) into n from players;
   select size into sz from game where id = 1;
@@ -399,6 +400,18 @@ begin
         -- no 3rd player in the same row or column
         if ok and ((select count(*) from unnest(xs) v where v = cx) >= 2
                 or (select count(*) from unnest(ys) v where v = cy) >= 2) then ok := false; end if;
+        -- no rectangles: someone in my row (a) + someone in my column (b) + someone at their corner
+        if ok then
+          for j in 1..i-1 loop
+            continue when ys[j] <> cy;
+            for k in 1..i-1 loop
+              continue when xs[k] <> cx;
+              for l in 1..i-1 loop
+                if xs[l] = xs[j] and ys[l] = ys[k] then ok := false; end if;
+              end loop;
+            end loop;
+          end loop;
+        end if;
         exit when ok;
       end loop;
       exit when not ok;
@@ -407,11 +420,12 @@ begin
     continue when coalesce(array_length(xs, 1), 0) < n;
 
     -- how uneven is it? (spread of nearest-neighbour distance + spread of nearby-enemy count)
-    s_nn := 0; s_nn2 := 0; s_c := 0; s_c2 := 0; mn := 'infinity'; boxed := 0;
+    s_nn := 0; s_nn2 := 0; s_c := 0; s_c2 := 0; mn := 'infinity'; boxed := 0; lined := 0;
     for i in 1..n loop
       nn := 'infinity'; cnt := 0; sides := 0;
       for j in 1..n loop
         continue when i = j;
+        if j > i and (xs[i] = xs[j] or ys[i] = ys[j]) then lined := lined + 1; end if;  -- lined up
         -- which sides (bit 1=E 2=W 4=S 8=N) have someone within 3 tiles?
         if greatest(abs(xs[j]-xs[i]), abs(ys[j]-ys[i])) <= 3 then
           if xs[j]-xs[i] >=  abs(ys[j]-ys[i]) then sides := sides | 1; end if;
@@ -446,7 +460,7 @@ begin
     end loop;
 
     -- lower is better: even gaps, even crowding, nobody squeezed in, and no big empty areas
-    score := 100 * boxed + 1.5 * worst_gap + sqrt(greatest(s_nn2/n - (s_nn/n)^2, 0)) + sqrt(greatest(s_c2/n - (s_c/n)^2, 0)) - 0.6 * mn;
+    score := 100 * boxed + 0.4 * lined + 1.5 * worst_gap + sqrt(greatest(s_nn2/n - (s_nn/n)^2, 0)) + sqrt(greatest(s_c2/n - (s_c/n)^2, 0)) - 0.6 * mn;
     if score < best then best := score; bxs := xs; bys := ys; end if;
   end loop;
 
