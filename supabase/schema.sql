@@ -149,8 +149,9 @@ returns boolean language sql immutable as $$
      and not ((x <= 3 or x >= sz - 4) and (y <= 3 or y >= sz - 4))
 $$;
 
--- A random spawn tile at least 2 tiles from everyone (counting diagonals), so nobody starts touching.
--- Never on the outer edge. If the board is too crowded for 2, it uses the farthest tiles it can find.
+-- A random spawn tile for a late joiner: 3+ tiles from everyone (counting diagonals, so no "#_#"),
+-- and not a 3rd player in any row or column. Never on the edge or in a corner.
+-- If the board is too crowded for that, it uses the best tile it can find.
 create or replace function _spread_tile(out fx int, out fy int)
 language plpgsql security definer set search_path = public as $$
 declare sz int;
@@ -159,13 +160,15 @@ begin
   with free as (
     select gx, gy from generate_series(1, sz-2) gx cross join generate_series(1, sz-2) gy
     where _spawnable(gx, gy, sz) and not exists (select 1 from players where alive and x = gx and y = gy)
+      and (select count(*) from players where alive and x = gx) < 2
+      and (select count(*) from players where alive and y = gy) < 2
   ), scored as (
     select gx, gy, coalesce((select min(greatest(abs(gx - x), abs(gy - y)))
                              from players where alive and x is not null), 99) d
     from free
   )
   select gx, gy into fx, fy from scored
-  where d >= (select least(2, max(d)) from scored)
+  where d >= (select least(3, max(d)) from scored)
   order by random() limit 1;
   if fx is null then select * into fx, fy from _random_free_tile(); end if;  -- board too crowded
 end $$;
@@ -361,7 +364,7 @@ end $$;
 
 -- Put every player on a random free tile.
 -- Place everyone fairly. Makes 300 random layouts that follow the spawn rules
--- (2+ tiles apart, not on the edge) and keeps the most balanced one: where every
+-- (3+ tiles apart so no "#_#", max 2 players per row/column, not on the edge) and keeps the most balanced one: where every
 -- player's nearest neighbour is about as far away, and everyone has about the
 -- same number of players within striking distance (4 tiles), with nobody squeezed in close,
 -- and players spread over the whole map (no big empty areas). Nobody spawns in a corner,
@@ -391,8 +394,11 @@ begin
         cy := 1 + floor(random() * (sz - 2))::int;
         ok := _spawnable(cx, cy, sz);
         for j in 1..i-1 loop
-          if greatest(abs(xs[j] - cx), abs(ys[j] - cy)) < 2 then ok := false; exit; end if;
+          if greatest(abs(xs[j] - cx), abs(ys[j] - cy)) < 3 then ok := false; exit; end if;
         end loop;
+        -- no 3rd player in the same row or column
+        if ok and ((select count(*) from unnest(xs) v where v = cx) >= 2
+                or (select count(*) from unnest(ys) v where v = cy) >= 2) then ok := false; end if;
         exit when ok;
       end loop;
       exit when not ok;
