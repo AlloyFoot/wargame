@@ -376,13 +376,15 @@ function updateButtons() {
   $('upBtn').textContent = maxed ? 'Max range' : '+1 Range (2 AP)';
 }
 
-// Time until the next payout (7:25 AM or 4 PM New York time)
+// Time until the next payout (7:25 AM or 4 PM New York time, weekdays only)
 function countdown() {
   const ny = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }));
   const at = (h, m, add = 0) => { const d = new Date(ny); d.setDate(d.getDate() + add); d.setHours(h, m, 0, 0); return d; };
-  const t = [at(7, 25), at(16, 0), at(7, 25, 1)].find(d => d > ny);
-  const s = Math.floor((t - ny) / 1000);
-  return `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
+  const slots = [];
+  for (let add = 0; add <= 3; add++) slots.push(at(7, 25, add), at(16, 0, add));
+  const t = slots.find(d => d > ny && d.getDay() !== 0 && d.getDay() !== 6);
+  const s = Math.floor((t - ny) / 1000), h = Math.floor(s / 3600);
+  return h >= 24 ? `${Math.floor(h / 24)}d ${h % 24}h (no payouts on weekends)` : `${h}h ${Math.floor(s % 3600 / 60)}m`;
 }
 
 // ---------- actions ----------
