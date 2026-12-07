@@ -37,7 +37,7 @@ A daily-AP grid battle game for a small group. 15×15 board, 3 HP, 2 starting AP
 - **Range:** range 2 is a 5×5 square plus the middle tile of each side of the 7×7. Each upgrade grows both shapes by 1.
 - **What players see:** HP, position and range are public. AP is visible only to its owner. Attacks are anonymous, but deaths announce the killer.
 - **Revived players:** come back with 1 HP, 0 AP and their old range, on a free tile next to the reviver.
-- **Jury:** dead players vote for one living player each day and can change the vote until 4 PM. With 1 juror, their pick gets +1 AP. With 2 or more jurors, anyone with 2 or more votes gets +1 AP.
+- **Jury:** dead players vote for one living player each day and can change the vote until 4 PM. If only 1 vote is cast that day, that pick gets +1 AP. If 2 or more votes are cast, anyone with 2 or more votes gets +1 AP. It's based on votes cast, not the number of jurors.
 - **Payouts:** Monday–Friday at 7:25 AM ET (+1 AP) and 4 PM ET (+1 AP, and jury votes are counted). No payouts on Saturday or Sunday. The server checks every 5 minutes, and daylight saving is handled automatically. The first payout after you start the game is the next one on the clock.
 - **Winning:** the last player alive wins.
 

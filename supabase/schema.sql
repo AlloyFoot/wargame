@@ -345,7 +345,9 @@ begin
   update players set ap = ap + 1 where alive;
   if evening then
     select count(*) into jurors from players where not alive and x is not null;
-    need := case when jurors < 2 then 1 else 2 end;
+    -- based on votes actually cast: if only 1 vote was cast, that pick wins; otherwise 2+ votes needed
+    need := case when (select count(*) from votes v join players pl on pl.id = v.target
+                       where v.day = g.day and pl.alive) < 2 then 1 else 2 end;
     for r in
       select v.target, pl.name from votes v join players pl on pl.id = v.target
       where v.day = g.day and pl.alive
