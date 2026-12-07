@@ -116,6 +116,7 @@
       <div class="row">
         <button id="atkBtn" class="danger">Attack (1)</button>
         <button id="giveBtn">Give AP</button>
+        <button id="healBtn">💚 Heal (2)</button>
         <button id="revBtn" class="gold">Revive (8)</button>
       </div>
       <div class="row" style="margin-top:8px"><button id="upBtn">+1 Range (2 AP)</button></div>
@@ -370,6 +371,7 @@ function updateButtons() {
   const inR = s && inRange(A.x, A.y, s.x, s.y, A.range);
   $('atkBtn').disabled = !(s && s.alive && s.id !== A.id && inR && ap >= 1);
   $('giveBtn').disabled = !(s && s.alive && s.id !== A.id && inR && ap >= 1);
+  $('healBtn').disabled = !(s && s.alive && s.id !== A.id && inR && ap >= 2 && s.hp < 3);
   $('revBtn').disabled = !(s && !s.alive && inR && ap >= 8);
   const maxed = A.range >= (game.max_range ?? 4);
   $('upBtn').disabled = ap < 2 || maxed;
@@ -393,7 +395,7 @@ async function call(fn, args = {}) {
   if (error) toast('❌ ' + error.message);
   await load();
 }
-const FN = { move: 'act_move', attack: 'act_attack', give: 'act_give', upgrade: 'act_upgrade', revive: 'act_revive', vote: 'jury_vote' };
+const FN = { move: 'act_move', attack: 'act_attack', give: 'act_give', upgrade: 'act_upgrade', revive: 'act_revive', heal: 'act_heal', vote: 'jury_vote' };
 function act(action, args = {}) {
   if (actingAs) return call('admin_act', { bot: actingAs, action, t: args.t ?? null, dir: args.dir ?? null, amount: args.amount ?? 1 });
   return call(FN[action], args);
@@ -405,6 +407,7 @@ document.addEventListener('keydown', e => {
   if (d) { e.preventDefault(); act('move', { dir: d }); }
 });
 $('atkBtn').onclick = () => confirm(`Attack ${selected.name}?`) && act('attack', { t: selected.id });
+$('healBtn').onclick = () => confirm(`Spend 2 AP to give ${selected.name} +1 HP?`) && act('heal', { t: selected.id });
 $('giveBtn').onclick = () => {
   const n = parseInt(prompt(`How much AP to give ${selected.name}?`, '1'));
   if (n > 0) act('give', { t: selected.id, amount: n });

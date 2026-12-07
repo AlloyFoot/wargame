@@ -262,6 +262,23 @@ begin
   perform _log('give', format('%s gave you %s AP', p.name, amount), v.id);
 end $$;
 
+-- Heal: 2 AP gives another living player in your range +1 HP (max 3). Only the two of you are told.
+create or replace function act_heal(t uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare p players; v players;
+begin
+  p := _me(); v := _target(t);
+  if v.id = p.id then raise exception 'You can only heal other players'; end if;
+  if not v.alive then raise exception 'That player is dead (revive them instead)'; end if;
+  if v.hp >= 3 then raise exception '% is already at full health', v.name; end if;
+  if p.ap < 2 then raise exception 'Healing costs 2 AP'; end if;
+  if not in_range(p.x, p.y, v.x, v.y, p.range) then raise exception 'Target is out of range'; end if;
+  update players set ap = ap - 2 where id = p.id;
+  update players set hp = hp + 1 where id = v.id;
+  perform _log('heal', format('💚 You healed %s (%s HP now)', v.name, v.hp + 1), p.id);
+  perform _log('healed', format('💚 %s healed you! You have %s HP', p.name, v.hp + 1), v.id);
+end $$;
+
 create or replace function act_upgrade()
 returns void language plpgsql security definer set search_path = public as $$
 declare p players;
@@ -600,6 +617,7 @@ begin
     when 'attack'  then perform act_attack(t);
     when 'give'    then perform act_give(t, amount);
     when 'upgrade' then perform act_upgrade();
+    when 'heal'    then perform act_heal(t);
     when 'revive'  then perform act_revive(t);
     when 'vote'    then perform jury_vote(t);
     else raise exception 'Unknown action';
@@ -829,7 +847,7 @@ $$;
 -- ---------- permissions ----------------------------------------------
 revoke execute on all functions in schema public from public, anon, authenticated;
 grant execute on function register(text,text), act_move(text), act_attack(uuid), act_give(uuid,int),
-  act_upgrade(), act_revive(uuid), jury_vote(uuid), admin_start(boolean), admin_tick(), admin_reopen(),
+  act_upgrade(), act_revive(uuid), act_heal(uuid), jury_vote(uuid), admin_start(boolean), admin_tick(), admin_reopen(),
   admin_add_bots(int), admin_act(uuid,text,uuid,text,int), admin_end_test(),
   jury_status(), chat_create(text,uuid[]), chat_add(bigint,uuid), chat_leave(bigint),
   chat_send(bigint,text), my_chats(), can_see_chat(bigint), admin_remove(uuid), admin_place(), admin_rename(uuid,text), admin_restore_name(uuid),
