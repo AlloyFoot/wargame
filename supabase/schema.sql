@@ -238,6 +238,8 @@ begin
   perform _log('attack', format('You hit %s (%s HP left)', v.name, v.hp - 1), p.id);
   if v.hp - 1 <= 0 then
     update players set alive = false, hp = 0, killed_by = p.id where id = v.id;
+    update players set ap = ap + 1 where id = p.id;   -- kill bounty
+    perform _log('bounty', format('🎯 Kill bounty: +1 AP for eliminating %s', v.name), p.id);
     perform _log('death', format('💀 %s was eliminated by %s', v.name, p.name));
     perform _log('dead', format('☠️ You were eliminated by %s. You are now on the jury and can vote each day.', p.name), v.id);
     perform _check_win();

@@ -31,6 +31,7 @@ A daily-AP grid battle game for a small group. 15×15 board, 3 HP, 2 starting AP
 | Move 1 tile (up, down, left or right; no shared tiles; the edge is a wall) | 1 AP |
 | Attack a player in range (1 damage) | 1 AP |
 | Give AP to a player in range | 1 AP per AP given |
+| **Kill bounty:** eliminating a player gives you +1 AP | +1 AP |
 | Heal another player in range (+1 HP, max 3) | 2 AP |
 | +1 range | 2 AP |
 | Revive a dead player (you must be in range of where they died) | 8 AP |
