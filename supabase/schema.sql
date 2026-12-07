@@ -330,6 +330,7 @@ create or replace function daily_tick(force boolean default false)
 returns void language plpgsql security definer set search_path = public as $$
 declare g game; et timestamp := now() at time zone 'America/New_York';
         slot timestamp := _last_slot(et); evening boolean; jurors int; need int; r record;
+        winners text[] := '{}';
 begin
   select * into g from game where id = 1 for update;
   if g.status <> 'active' then return; end if;
@@ -352,7 +353,16 @@ begin
     loop
       update players set ap = ap + 1 where id = r.target;
       perform _log('jury', format('⚖️ The jury awarded %s an extra AP', r.name));
+      winners := winners || r.name;
     end loop;
+    -- announce the result in the Everyone chat
+    if jurors > 0 then
+      insert into messages(chat_id, sender, body)
+      select id, null, case when cardinality(winners) > 0
+        then format('⚖️ Jury result: %s got +1 AP', array_to_string(winners, ', '))
+        else '⚖️ Jury result: nobody got enough votes today' end
+      from chats where kind = 'all';
+    end if;
     update game set day = day + 1 where id = 1;
     perform _log('tick', format('☀️ 4 PM, Day %s: everyone alive got +1 AP', g.day + 1));
   else
