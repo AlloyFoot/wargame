@@ -49,7 +49,8 @@ create table if not exists events (
 -- columns added after the first version (safe to re-run)
 alter table game    add column if not exists test   boolean not null default false;
 alter table game    add column if not exists max_range int not null default 4;
-alter table game    add column if not exists last_slot timestamp;  -- last payout time paid (NY time)
+alter table game    add column if not exists last_slot timestamp;
+alter table game    add column if not exists allow_late boolean not null default false;  -- sign-ups mid-game  -- last payout time paid (NY time)
 alter table game drop constraint if exists game_status_check;
 alter table game add constraint game_status_check check (status in ('lobby','pregame','active','ended'));
 alter table players add column if not exists is_bot boolean not null default false;
@@ -194,16 +195,25 @@ create or replace function register(p_name text, p_icon text)
 returns void language plpgsql security definer set search_path = public as $$
 begin
   if auth.uid() is null then raise exception 'Log in first'; end if;
-  if (select status from game where id = 1) not in ('lobby', 'pregame') then
-    raise exception 'Registration is closed';
+  if not exists (select 1 from game where id = 1
+                 and (status in ('lobby', 'pregame') or (status = 'active' and allow_late))) then
+    raise exception 'Registration is closed right now. Ask the admin to turn on late joins.';
   end if;
   insert into players(id, name, icon, signup_name) values (auth.uid(), trim(p_name), p_icon, trim(p_name))
   on conflict (id) do update set name = excluded.name, icon = excluded.icon;
   -- joining after positions are revealed: drop them on a free tile right away
   if (select status from game where id = 1) = 'pregame' then
     update players set (x, y) = (select fx, fy from _spread_tile()) where id = auth.uid() and x is null;
+    perform _log('join', format('%s joined the game', trim(p_name)));
+  elsif (select status from game where id = 1) = 'active' then
+    -- late join into a running game: fresh stats, placed by the spawn rules
+    update players set (x, y) = (select fx, fy from _spread_tile()) where id = auth.uid() and x is null;
+    update players set hp = 3, ap = (select start_ap from game where id = 1), range = 2,
+                       alive = true, killed_by = null where id = auth.uid();
+    perform _log('join', format('🚪 %s joined mid-game!', trim(p_name)));
+  else
+    perform _log('join', format('%s joined the game', trim(p_name)));
   end if;
-  perform _log('join', format('%s joined the game', trim(p_name)));
 end $$;
 
 -- ---------- actions ---------------------------------------------------
@@ -695,6 +705,16 @@ begin
   perform _log('admin', format('↩️ %s is back to their original name: %s', old, orig));
 end $$;
 
+-- Turn late sign-ups (during a running game) on or off.
+create or replace function admin_set_late(p_on boolean)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  perform _admin();
+  update game set allow_late = p_on where id = 1;
+  perform _log('admin', case when p_on then '🚪 Late joins are open: new players can sign up mid-game'
+                             else '🚪 Late joins are closed' end);
+end $$;
+
 create or replace function admin_tick()
 returns void language plpgsql security definer set search_path = public as $$
 begin perform _admin(); perform daily_tick(true); end $$;
@@ -852,7 +872,7 @@ grant execute on function register(text,text), act_move(text), act_attack(uuid),
   act_upgrade(), act_revive(uuid), act_heal(uuid), jury_vote(uuid), admin_start(boolean), admin_tick(), admin_reopen(),
   admin_add_bots(int), admin_act(uuid,text,uuid,text,int), admin_end_test(),
   jury_status(), chat_create(text,uuid[]), chat_add(bigint,uuid), chat_leave(bigint),
-  chat_send(bigint,text), my_chats(), can_see_chat(bigint), admin_remove(uuid), admin_place(), admin_rename(uuid,text), admin_restore_name(uuid),
+  chat_send(bigint,text), my_chats(), can_see_chat(bigint), admin_remove(uuid), admin_place(), admin_rename(uuid,text), admin_restore_name(uuid), admin_set_late(boolean),
   admin_set(uuid,int,int,int,int,int,boolean), admin_list(), in_range(int,int,int,int,int)
   to authenticated;
 
