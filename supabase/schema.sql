@@ -343,14 +343,14 @@ begin
 end $$;
 
 -- ---------- daily tick (4 PM Eastern) --------------------------------
--- Payout times (New York time), Monday-Friday only. 07:25 = +1 AP. 16:00 = +1 AP and the
--- jury vote closes. No payouts on Saturday or Sunday.
+-- Payout time (New York time): 16:00 Monday-Friday = +1 AP and the jury vote closes.
+-- No payouts on Saturday or Sunday. (The 07:25 morning payout was removed.)
 -- Most recent weekday payout time at or before t.
 create or replace function _last_slot(t timestamp)
 returns timestamp language sql immutable as $$
   select max(x) from (
     select (t::date - i) + tm as x
-    from generate_series(0, 3) i, unnest(array[time '07:25', time '16:00']) tm
+    from generate_series(0, 3) i, unnest(array[time '16:00']) tm
   ) s
   where x <= t and extract(isodow from x) < 6
 $$;
