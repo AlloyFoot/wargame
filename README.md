@@ -34,7 +34,7 @@ A daily-AP grid battle game for a small group. 15×15 board, 3 HP, 2 starting AP
 | **Kill bounty:** eliminating a player gives you +1 AP | +1 AP |
 | Heal another player in range (+1 HP, max 3) | 2 AP |
 | +1 range | 2 AP |
-| Revive a dead player (you must be in range of where they died) | 8 AP |
+| Revive a dead player (you must be in range of where they died) | 6 AP |
 
 - **Range:** range 2 is a 5×5 square plus the middle tile of each side of the 7×7. Each upgrade grows both shapes by 1.
 - **What players see:** HP, position and range are public. AP is visible only to its owner. Attacks are anonymous, but deaths announce the killer.

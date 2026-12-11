@@ -118,7 +118,7 @@
         <button id="atkBtn" class="danger">Attack (1)</button>
         <button id="giveBtn">Give AP</button>
         <button id="healBtn">💚 Heal (2)</button>
-        <button id="revBtn" class="gold">Revive (8)</button>
+        <button id="revBtn" class="gold">Revive (6)</button>
       </div>
       <div class="row" style="margin-top:8px"><button id="upBtn">+1 Range (2 AP)</button></div>
     </div>
@@ -386,7 +386,7 @@ function updateButtons() {
   $('atkBtn').disabled = !(s && s.alive && s.id !== A.id && inR && ap >= 1);
   $('giveBtn').disabled = !(s && s.alive && s.id !== A.id && inR && ap >= 1);
   $('healBtn').disabled = !(s && s.alive && s.id !== A.id && inR && ap >= 2 && s.hp < 3);
-  $('revBtn').disabled = !(s && !s.alive && inR && ap >= 8);
+  $('revBtn').disabled = !(s && !s.alive && inR && ap >= 6);
   const maxed = A.range >= (game.max_range ?? 4);
   $('upBtn').disabled = ap < 2 || maxed;
   $('upBtn').textContent = maxed ? 'Max range' : '+1 Range (2 AP)';
@@ -426,7 +426,7 @@ $('giveBtn').onclick = () => {
   const n = parseInt(prompt(`How much AP to give ${selected.name}?`, '1'));
   if (n > 0) act('give', { t: selected.id, amount: n });
 };
-$('revBtn').onclick = () => confirm(`Spend 8 AP to revive ${selected.name}?`) && act('revive', { t: selected.id });
+$('revBtn').onclick = () => confirm(`Spend 6 AP to revive ${selected.name}?`) && act('revive', { t: selected.id });
 $('upBtn').onclick = () => confirm('Spend 2 AP for +1 range?') && act('upgrade');
 
 // ---------- chat ----------
